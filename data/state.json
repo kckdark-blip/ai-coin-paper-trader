@@ -1,8 +1,30 @@
 {
   "initial_seed_krw": 1000000,
-  "cash_krw": 1000000,
-  "positions": {},
-  "trades": [],
+  "cash_krw": 899950.0,
+  "positions": {
+    "KRW-BTC": {
+      "volume": 0.00158856,
+      "avg_price": 62981568.2127,
+      "invested_krw": 100050.0
+    }
+  },
+  "trades": [
+    {
+      "timestamp": "2026-12-20T14:12:00+09:00",
+      "market": "KRW-BTC",
+      "coin": "비트코인",
+      "action": "BUY",
+      "price": 62950000.0,
+      "volume": 0.00158856,
+      "amount_krw": 100000.0,
+      "fee_krw": 50.0,
+      "total_krw": 100050.0,
+      "realized_pnl_krw": null,
+      "reason": "15분 RSI가 33.57로 과매도권에 근접하였으며, 극단적 공포 구간에서의 분할 매수 관점으로 소액 진입합니다.",
+      "stance": "DEFENSIVE",
+      "cash_after_krw": 899950.0
+    }
+  ],
   "logs": [
     {
       "timestamp": "2026-12-20T13:58:16+09:00",
@@ -64,6 +86,94 @@
         "timestamp": "1797724800"
       },
       "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "timestamp": "2026-12-20T14:12:00+09:00",
+      "stance": "DEFENSIVE",
+      "market_summary": "시장 전반이 약보합세를 보이는 가운데 공포 탐욕 지수가 극단적 공포(13)를 기록하고 있어 신중한 접근이 필요합니다. 주요 종목들이 단기 하락 압력을 받고 있으나 RSI가 과매도권 부근에 도달한 종목들을 중심으로 분할 매수 기회를 탐색합니다.",
+      "decisions": [
+        {
+          "market": "KRW-BTC",
+          "coin": "비트코인",
+          "action": "BUY",
+          "ratio": 0.1,
+          "reason": "15분 RSI가 33.57로 과매도권에 근접하였으며, 극단적 공포 구간에서의 분할 매수 관점으로 소액 진입합니다.",
+          "result": "EXECUTED BUY 100,000원 (0.00158856 BTC)",
+          "trade": {
+            "timestamp": "2026-12-20T14:12:00+09:00",
+            "market": "KRW-BTC",
+            "coin": "비트코인",
+            "action": "BUY",
+            "price": 62950000.0,
+            "volume": 0.00158856,
+            "amount_krw": 100000.0,
+            "fee_krw": 50.0,
+            "total_krw": 100050.0,
+            "realized_pnl_krw": null,
+            "reason": "15분 RSI가 33.57로 과매도권에 근접하였으며, 극단적 공포 구간에서의 분할 매수 관점으로 소액 진입합니다.",
+            "stance": "DEFENSIVE",
+            "cash_after_krw": 899950.0
+          }
+        },
+        {
+          "market": "KRW-ETH",
+          "coin": "이더리움",
+          "action": "HOLD",
+          "ratio": 0.0,
+          "reason": "이동평균선 역배열 상태가 지속되고 있어 뚜렷한 반등 시그널이 확인될 때까지 관망합니다.",
+          "result": "HOLD"
+        },
+        {
+          "market": "KRW-XRP",
+          "coin": "리플",
+          "action": "HOLD",
+          "ratio": 0.0,
+          "reason": "단기 1시간 지표와 24시간 변동성이 약세를 가리키고 있어 추가적인 추이 관찰이 필요합니다.",
+          "result": "HOLD"
+        },
+        {
+          "market": "KRW-SOL",
+          "coin": "솔라나",
+          "action": "HOLD",
+          "ratio": 0.0,
+          "reason": "EMA 9와 21선 부근에서 횡보 중이며 명확한 방향성이 나타나지 않아 대기합니다.",
+          "result": "HOLD"
+        },
+        {
+          "market": "KRW-DOGE",
+          "coin": "도지코인",
+          "action": "HOLD",
+          "ratio": 0.0,
+          "reason": "거래량이 상대적으로 적고 단기 반등 시도가 제한적이므로 관망을 유지합니다.",
+          "result": "HOLD"
+        }
+      ],
+      "trades_executed": [
+        {
+          "market": "KRW-BTC",
+          "coin": "비트코인",
+          "action": "BUY",
+          "price": 62950000.0,
+          "volume": 0.00158856,
+          "amount_krw": 100000.0,
+          "fee_krw": 50.0,
+          "realized_pnl_krw": null,
+          "reason": "15분 RSI가 33.57로 과매도권에 근접하였으며, 극단적 공포 구간에서의 분할 매수 관점으로 소액 진입합니다."
+        }
+      ],
+      "portfolio": {
+        "total_equity_krw": 999949.85,
+        "cash_krw": 899950.0,
+        "coin_value_krw": 99999.85,
+        "return_krw": -50.15,
+        "return_pct": -0.005
+      },
+      "fear_greed": {
+        "value": 13,
+        "classification": "Extreme Fear",
+        "timestamp": "1797724800"
+      },
+      "model": "gemini-3.5-flash-lite"
     }
   ],
   "equity_history": [
@@ -74,78 +184,86 @@
       "coin_value_krw": 0.0,
       "return_pct": 0.0,
       "btc_price": 62884000.0
+    },
+    {
+      "timestamp": "2026-12-20T14:12:00+09:00",
+      "total_equity_krw": 999949.85,
+      "cash_krw": 899950.0,
+      "coin_value_krw": 99999.85,
+      "return_pct": -0.01,
+      "btc_price": 62950000.0
     }
   ],
   "fee_rate": 0.0005,
-  "updated_at": "2026-12-20T13:58:16+09:00",
+  "updated_at": "2026-12-20T14:12:00+09:00",
   "model_used": "gemini-3.5-flash-lite",
   "summary": {
-    "total_equity_krw": 1000000.0,
-    "cash_krw": 1000000.0,
-    "coin_value_krw": 0.0,
-    "return_krw": 0.0,
-    "return_pct": 0.0
+    "total_equity_krw": 999949.85,
+    "cash_krw": 899950.0,
+    "coin_value_krw": 99999.85,
+    "return_krw": -50.15,
+    "return_pct": -0.005
   },
   "market": {
     "KRW-BTC": {
       "name": "비트코인",
-      "price": 62884000.0,
-      "change_24h_pct": -1.59,
-      "change_1h_pct": -0.07,
-      "change_4h_pct": -1.45,
-      "rsi14_15m": 29.83,
-      "rsi14_1h": 39.79,
-      "ema9_1h": 63445639.8224,
-      "ema21_1h": 63481379.5677,
-      "volume_24h_krw": 78367342380
+      "price": 62950000.0,
+      "change_24h_pct": -1.49,
+      "change_1h_pct": 0.0,
+      "change_4h_pct": -1.12,
+      "rsi14_15m": 33.57,
+      "rsi14_1h": 41.24,
+      "ema9_1h": 63349071.8579,
+      "ema21_1h": 63434394.65,
+      "volume_24h_krw": 78180132956
     },
     "KRW-ETH": {
       "name": "이더리움",
       "price": 2095000.0,
       "change_24h_pct": -1.32,
       "change_1h_pct": -0.1,
-      "change_4h_pct": -1.41,
-      "rsi14_15m": 38.51,
-      "rsi14_1h": 48.63,
-      "ema9_1h": 2106995.6191,
-      "ema21_1h": 2103673.1674,
-      "volume_24h_krw": 46257903779
+      "change_4h_pct": -1.13,
+      "rsi14_15m": 40.79,
+      "rsi14_1h": 48.75,
+      "ema9_1h": 2104276.4953,
+      "ema21_1h": 2102719.4084,
+      "volume_24h_krw": 45826023585
     },
     "KRW-XRP": {
       "name": "리플",
-      "price": 1060.0,
-      "change_24h_pct": -1.58,
-      "change_1h_pct": 0.0,
-      "change_4h_pct": -1.21,
-      "rsi14_15m": 31.56,
-      "rsi14_1h": 41.12,
-      "ema9_1h": 1067.3044,
-      "ema21_1h": 1069.1918,
-      "volume_24h_krw": 55026095029
+      "price": 1061.0,
+      "change_24h_pct": -1.49,
+      "change_1h_pct": 0.19,
+      "change_4h_pct": -0.84,
+      "rsi14_15m": 35.37,
+      "rsi14_1h": 42.31,
+      "ema9_1h": 1066.2036,
+      "ema21_1h": 1068.5298,
+      "volume_24h_krw": 54858463540
     },
     "KRW-SOL": {
       "name": "솔라나",
-      "price": 80400.0,
-      "change_24h_pct": -1.83,
-      "change_1h_pct": -0.06,
-      "change_4h_pct": -1.71,
-      "rsi14_15m": 37.06,
-      "rsi14_1h": 46.0,
-      "ema9_1h": 81068.114,
-      "ema21_1h": 80981.6235,
-      "volume_24h_krw": 18846511180
+      "price": 80550.0,
+      "change_24h_pct": -1.65,
+      "change_1h_pct": 0.19,
+      "change_4h_pct": -1.04,
+      "rsi14_15m": 42.5,
+      "rsi14_1h": 48.31,
+      "ema9_1h": 80974.4912,
+      "ema21_1h": 80946.9305,
+      "volume_24h_krw": 18803874556
     },
     "KRW-DOGE": {
       "name": "도지코인",
-      "price": 67.0,
-      "change_24h_pct": -1.47,
-      "change_1h_pct": 0.15,
-      "change_4h_pct": -1.33,
-      "rsi14_15m": 43.21,
-      "rsi14_1h": 49.68,
-      "ema9_1h": 67.3524,
-      "ema21_1h": 67.2438,
-      "volume_24h_krw": 6426506247
+      "price": 67.2,
+      "change_24h_pct": -1.18,
+      "change_1h_pct": 0.3,
+      "change_4h_pct": -0.59,
+      "rsi14_15m": 48.8,
+      "rsi14_1h": 52.02,
+      "ema9_1h": 67.3219,
+      "ema21_1h": 67.2398,
+      "volume_24h_krw": 6406635304
     }
   },
   "fng": {
