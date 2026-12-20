@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f17">
-<meta name="description" content="24/7 AI 자율 코인 모의매매 봇 라이브 대시보드 (Upbit + Gemini, 가상 1,000,000 KRW)">
-<title>🤖 AI 코인 모의매매 봇</title>
+<meta name="description" content="24/7 AI 자율 코인 모의매매 봇 v2 라이브 대시보드 (Upbit + MEXC + Gemini, 가상 100,000 KRW)">
+<title>🤖 AI 코인 모의매매 봇 v2</title>
 <style>
   :root {
     --bg: #0b0f17;
@@ -52,6 +52,9 @@
   .badge-live .dot-live { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 0 rgba(34,197,94,.6); animation: pulse 1.8s infinite; }
   .badge-stale { color: #fbd38d; background: rgba(245,196,81,.12); border-color: rgba(245,196,81,.35); }
   .badge-muted { color: var(--muted); background: rgba(138,152,179,.12); border-color: rgba(138,152,179,.3); }
+  .badge-ok { color: #6ee7d0; background: rgba(45,212,191,.1); border-color: rgba(45,212,191,.32); }
+  .badge-warn { color: #fbd38d; background: rgba(245,196,81,.12); border-color: rgba(245,196,81,.35); }
+  .badge-shield { color: #c4b5fd; background: rgba(139,92,246,.13); border-color: rgba(139,92,246,.35); }
   @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(34,197,94,.55); } 70% { box-shadow: 0 0 0 7px rgba(34,197,94,0); } 100% { box-shadow: 0 0 0 0 rgba(34,197,94,0); } }
   .btn {
     margin-left: auto; appearance: none; background: var(--card2); color: var(--text);
@@ -66,10 +69,18 @@
   .down { color: var(--down); }
   .flat { color: var(--muted); }
 
+  .ex-badge {
+    display: inline-block; font-size: 9.5px; font-weight: 800; letter-spacing: .02em;
+    padding: 1px 5px; border-radius: 5px; vertical-align: middle; line-height: 1.45;
+  }
+  .ex-UPBIT { color: #ffb26b; background: rgba(255,138,61,.14); border: 1px solid rgba(255,138,61,.32); }
+  .ex-MEXC { color: #6ee7d0; background: rgba(45,212,191,.12); border: 1px solid rgba(45,212,191,.32); }
+
   .disclaimer {
     background: rgba(245,196,81,.08); border: 1px solid rgba(245,196,81,.28); color: #e9d9ab;
     border-radius: 12px; padding: 9px 12px; font-size: 12px; line-height: 1.45; margin-bottom: 12px;
   }
+  .disclaimer b { color: #ffe2a0; }
   .error-box {
     display: none; background: rgba(255,77,94,.1); border: 1px solid rgba(255,77,94,.35);
     color: #ffb3bb; border-radius: 12px; padding: 9px 12px; font-size: 12.5px; margin-bottom: 12px;
@@ -113,11 +124,11 @@
   .chart-empty { display: grid; place-items: center; height: 150px; color: var(--muted); font-size: 13px; }
 
   /* Market strip */
-  .market-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  .market-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .mkt {
     background: var(--card2); border: 1px solid var(--line); border-radius: 10px; padding: 7px 6px; text-align: center; min-width: 0;
   }
-  .mkt .sym { font-size: 12px; font-weight: 800; }
+  .mkt .sym { font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; gap: 4px; }
   .mkt .px { font-size: 11px; color: var(--text); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mkt .chg { font-size: 11px; font-weight: 700; margin-top: 1px; white-space: nowrap; }
   .mkt .rsi { font-size: 10px; color: var(--muted); margin-top: 1px; white-space: nowrap; }
@@ -142,6 +153,15 @@
   .weight-bar { height: 4px; background: #0c1220; border-radius: 99px; margin-top: 8px; overflow: hidden; }
   .weight-fill { height: 100%; background: linear-gradient(90deg, #f5c451, #ff8a3d); border-radius: 99px; }
   .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 16px 8px; }
+
+  /* Protected */
+  .prot-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .prot-chip {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 800;
+    padding: 4px 10px; border-radius: 999px; color: #d6ccff; background: rgba(139,92,246,.14);
+    border: 1px solid rgba(139,92,246,.35);
+  }
+  .prot-note { font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.5; }
 
   /* Journal */
   .log {
@@ -177,21 +197,28 @@
   .dec-result.skip { color: #c2a25a; font-weight: 600; }
   .log-meta { font-size: 11px; color: var(--muted); margin-top: 8px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 
-  /* Trades table */
+  /* Tables */
   .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0 -4px; padding: 0 4px; }
   table.trades { width: 100%; border-collapse: collapse; min-width: 560px; font-size: 12px; }
+  table.trades.scanner { min-width: 640px; }
   table.trades th { text-align: left; color: var(--muted); font-weight: 700; font-size: 11px; padding: 5px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   table.trades td { padding: 7px 6px; border-bottom: 1px solid rgba(36,48,74,.55); white-space: nowrap; vertical-align: top; }
   table.trades td.reason { white-space: normal; min-width: 180px; font-size: 11.5px; color: #c9d4e8; }
   table.trades tr:last-child td { border-bottom: none; }
+  table.trades tr.held-row td { background: rgba(245,196,81,.045); }
   .t-buy { font-weight: 800; color: var(--up); }
   .t-sell { font-weight: 800; color: var(--down); }
+  .native-sub { display: block; font-size: 10px; color: var(--muted); font-weight: 500; }
+  .state-badge { font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 5px; }
+  .state-held { color: #f5c451; background: rgba(245,196,81,.14); }
+  .state-scan { color: var(--muted); background: rgba(138,152,179,.12); }
+  .state-stale { color: #fbd38d; background: rgba(245,196,81,.14); }
+  .scan-summary { margin: -4px 0 4px; }
 
   footer { color: var(--muted); font-size: 11.5px; text-align: center; padding: 16px 4px 0; line-height: 1.6; }
   footer a { color: #9db7e8; text-decoration: none; }
   @media (max-width: 380px) {
     .equity { font-size: 27px; }
-    .market-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   }
 </style>
 </head>
@@ -201,8 +228,8 @@
     <div class="brand">
       <div class="logo">🤖</div>
       <div>
-        <h1>AI 코인 모의매매 봇</h1>
-        <p class="sub">Upbit 실시간 시세 · Gemini AI 판단 · 24/7 Paper Trading</p>
+        <h1>AI 코인 모의매매 봇 <span style="color:var(--gold)">v2</span></h1>
+        <p class="sub">Upbit (KRW) + MEXC (USDT) 실시간 시세 · Gemini AI 자율 판단 · 24/7 Paper Trading</p>
       </div>
     </div>
     <div class="status-row">
@@ -210,11 +237,17 @@
       <span id="updatedAt" class="muted small">업데이트: —</span>
       <button id="refreshBtn" class="btn" type="button">↻ 새로고침</button>
     </div>
+    <div class="status-row">
+      <span id="fxBadge" class="badge badge-muted">KRW-USDT —</span>
+      <span id="mexcBadge" class="badge badge-muted">MEXC —</span>
+      <span id="protBadge" class="badge badge-muted">🛡 보호 종목 —</span>
+    </div>
   </header>
 
   <div class="disclaimer">
-    ⚠️ <b>가상 모의투자 시뮬레이션</b>입니다. 실제 주문·결제가 아니며 초기 가상 시드는 <b>1,000,000 KRW</b>입니다.
-    수익을 보장하지 않으며 투자 조언이 아닙니다.
+    ⚠️ <b>가상 모의투자 시뮬레이션</b>입니다. 실제 주문·결제가 아니며 초기 가상 시드는 <b>100,000 KRW (10만 원)</b>입니다.
+    Upbit(KRW)·MEXC(USDT) 공개 시세를 사용하며 투자 조언이 아닙니다.
+    🛡 태영님이 <b>기존에 홀딩 중인 코인</b>(<code>config.protected_coins</code>)은 봇이 스캔·매수·매도 어디에도 개입하지 않습니다.
   </div>
   <div id="errorBox" class="error-box"></div>
 
@@ -236,7 +269,7 @@
     </div>
     <div class="seed-row">
       <span class="muted small">초기 시드</span>
-      <span class="small" id="seedKrw">1,000,000원</span>
+      <span class="small" id="seedKrw">₩100,000</span>
       <span class="muted small" id="fngMini"></span>
       <span class="stance stance-NEUTRAL" id="stanceHero">—</span>
     </div>
@@ -258,22 +291,68 @@
     </div>
   </section>
 
+  <!-- Positions -->
+  <section class="card">
+    <div class="card-head">
+      <h2>💼 보유 포지션 (봇이 연 포지션)</h2>
+      <span class="muted small" id="positionCount"></span>
+    </div>
+    <div id="positions"></div>
+  </section>
+
+  <!-- Market Scanner -->
+  <section class="card">
+    <div class="card-head">
+      <h2>🔎 마켓 스캐너 (AI 평가 후보)</h2>
+      <span class="muted small" id="scanMeta"></span>
+    </div>
+    <div class="scan-summary small muted" id="scanSummary"></div>
+    <div class="table-wrap">
+      <table class="trades scanner">
+        <thead>
+          <tr>
+            <th>거래소</th>
+            <th>코인</th>
+            <th>현재가 (KRW)</th>
+            <th>24h</th>
+            <th>1h</th>
+            <th>RSI 15m</th>
+            <th>RSI 1h</th>
+            <th>24h 거래대금</th>
+            <th>상태</th>
+          </tr>
+        </thead>
+        <tbody id="scannerBody">
+          <tr><td colspan="9" class="empty">스캔 데이터가 아직 없습니다.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <details class="log" id="scanTopDetails" style="margin-top:10px">
+      <summary>
+        <span class="log-time">📡 스캔 상위 목록</span>
+        <span class="log-summary-preview" id="scanTopPreview"></span>
+        <span class="chev">▶</span>
+      </summary>
+      <div class="log-body" id="scanTopBody"></div>
+    </details>
+  </section>
+
+  <!-- Protected holdings -->
+  <section class="card">
+    <div class="card-head">
+      <h2>🛡️ 보호(홀딩) 종목</h2>
+      <span class="muted small" id="protCount"></span>
+    </div>
+    <div id="protectedBox"></div>
+  </section>
+
   <!-- Market strip -->
   <section class="card">
     <div class="card-head">
       <h2>🪙 시장 스냅샷</h2>
-      <span class="muted small">24h 변동 · RSI(15m)</span>
+      <span class="muted small">보유 + 상위 평가 후보</span>
     </div>
     <div class="market-strip" id="marketStrip"></div>
-  </section>
-
-  <!-- Positions -->
-  <section class="card">
-    <div class="card-head">
-      <h2>💼 보유 포지션</h2>
-      <span class="muted small" id="positionCount"></span>
-    </div>
-    <div id="positions"></div>
   </section>
 
   <!-- AI Brain Live Journal -->
@@ -296,6 +375,7 @@
         <thead>
           <tr>
             <th>시각 (KST)</th>
+            <th>거래소</th>
             <th>코인</th>
             <th>구분</th>
             <th>체결가</th>
@@ -306,16 +386,16 @@
           </tr>
         </thead>
         <tbody id="tradesBody">
-          <tr><td colspan="8" class="empty">아직 체결된 매매가 없습니다.</td></tr>
+          <tr><td colspan="9" class="empty">아직 체결된 매매가 없습니다.</td></tr>
         </tbody>
       </table>
     </div>
   </section>
 
   <footer>
-    AI 코인 모의매매 봇 · GitHub Actions 15분 주기 자동 실행<br>
+    AI 코인 모의매매 봇 v2 · GitHub Actions 15분 주기 자동 실행 · Upbit (KRW) + MEXC (USDT)<br>
     <a href="https://github.com/kckdark-blip/ai-coin-paper-trader" target="_blank" rel="noopener">github.com/kckdark-blip/ai-coin-paper-trader</a><br>
-    가상 시드 1,000,000 KRW · 실제 주문 없음 · 투자 조언 아님
+    가상 시드 100,000 KRW · 실제 주문 없음 · 투자 조언 아님 · 사용자 기존 홀딩 종목 보호
   </footer>
 </div>
 
@@ -323,7 +403,14 @@
 (function () {
   "use strict";
   var STATE_URL = "data/state.json";
-  var COIN_KO = { BTC: "비트코인", ETH: "이더리움", XRP: "리플", SOL: "솔라나", DOGE: "도지코인" };
+  var COIN_KO = {
+    BTC: "비트코인", ETH: "이더리움", XRP: "리플", SOL: "솔라나", DOGE: "도지코인",
+    BNB: "바이낸스코인", ADA: "에이다", TRX: "트론", LTC: "라이트코인", BCH: "비트코인캐시",
+    XLM: "스텔라루멘", LINK: "체인링크", AVAX: "아발란체", SUI: "수이", NEAR: "니어",
+    UNI: "유니스왑", ENA: "에테나", PEPE: "페페", WLD: "월드코인", FET: "페치",
+    HYPE: "하이퍼리퀴드", TAO: "타오", PUMP: "펌프", INJ: "인젝티브", GALA: "갈라",
+    FIL: "파일코인", HBAR: "헤데라", TRUMP: "트럼프", AERO: "에어로드롬", STRK: "스타크넷"
+  };
   var $ = function (id) { return document.getElementById(id); };
 
   function esc(s) {
@@ -355,14 +442,33 @@
     n = Number(n);
     if (n >= 1000) return num(n, 0) + "원";
     if (n >= 1) return num(n, n >= 100 ? 1 : 2) + "원";
-    return num(n, 4) + "원";
+    if (n >= 0.01) return num(n, 4) + "원";
+    return Number(n.toPrecision(3)).toString() + "원";
+  }
+  function nativeFmt(n, quote) {
+    if (n === null || n === undefined || isNaN(n)) return "—";
+    n = Number(n);
+    var s;
+    if (n >= 1000) s = num(n, 2);
+    else if (n >= 1) s = num(n, 4);
+    else s = Number(n.toPrecision(4)).toString();
+    return s + " " + (quote || "");
   }
   function volFmt(n) {
     if (n === null || n === undefined || isNaN(n)) return "—";
     n = Number(n);
     if (n >= 1000) return num(n, 2);
     if (n >= 1) return num(n, 4);
-    return num(n, 6);
+    if (n >= 0.0001) return num(n, 6);
+    return Number(n.toPrecision(4)).toString();
+  }
+  function wonShort(n) {
+    if (n === null || n === undefined || isNaN(n)) return "—";
+    n = Number(n);
+    if (n >= 1e12) return (n / 1e12).toFixed(2) + "조";
+    if (n >= 1e8) return (n / 1e8).toFixed(1) + "억";
+    if (n >= 1e4) return num(Math.round(n / 1e4), 0) + "만";
+    return num(n, 0);
   }
   function timeShort(iso) {
     if (!iso) return "—";
@@ -385,8 +491,29 @@
       hour: "2-digit", minute: "2-digit", hourCycle: "h23"
     }).format(d);
   }
-  function coinSym(market) { return String(market || "").split("-")[1] || market; }
-  function coinKo(market) { return COIN_KO[coinSym(market)] || coinSym(market); }
+  function splitKey(key) {
+    var s = String(key || "");
+    var i = s.indexOf(":");
+    if (i >= 0) return { ex: s.slice(0, i).toUpperCase(), pair: s.slice(i + 1) };
+    return { ex: "UPBIT", pair: s };
+  }
+  function exOf(key) { return splitKey(key).ex; }
+  function pairOf(key) { return splitKey(key).pair; }
+  function coinSym(key) {
+    var p = splitKey(key);
+    if (p.ex === "UPBIT" && p.pair.indexOf("-") >= 0) return p.pair.split("-")[1];
+    if (p.ex === "MEXC" && /USDT$/i.test(p.pair)) return p.pair.slice(0, -4);
+    return p.pair;
+  }
+  function coinKo(symOrKey) {
+    var sym = String(symOrKey || "").indexOf(":") >= 0 || String(symOrKey || "").indexOf("-") >= 0
+      ? coinSym(symOrKey) : String(symOrKey || "");
+    return COIN_KO[sym.toUpperCase()] || sym;
+  }
+  function exBadge(ex) {
+    var e = String(ex || "UPBIT").toUpperCase();
+    return '<span class="ex-badge ex-' + esc(e) + '">' + esc(e) + '</span>';
+  }
   function stanceKo(s) {
     return s === "AGGRESSIVE" ? "공격적" : s === "DEFENSIVE" ? "방어적" : "중립";
   }
@@ -395,17 +522,22 @@
     var summary = data.summary || {};
     var positions = data.positions || {};
     var market = data.market || {};
+    var scanner = data.scanner || {};
+    var cfg = data.config || {};
+    var protectedCoins = (cfg.protected_coins && cfg.protected_coins.length)
+      ? cfg.protected_coins
+      : (scanner.protected_coins || []);
     var positionsList = Object.keys(positions);
     var coinValue = summary.coin_value_krw;
     if (coinValue === undefined) {
       coinValue = positionsList.reduce(function (acc, m) {
         var p = positions[m];
-        var px = (market[m] && market[m].price) || p.avg_price || 0;
+        var px = (market[m] && market[m].price) || p.last_price_krw || p.avg_price_krw || p.avg_price || 0;
         return acc + (p.volume || 0) * px;
       }, 0);
     }
     var cash = (data.cash_krw !== undefined ? Number(data.cash_krw) : 0);
-    var seed = Number(data.initial_seed_krw || 1000000);
+    var seed = Number(data.initial_seed_krw || 100000);
     var total = summary.total_equity_krw !== undefined ? Number(summary.total_equity_krw) : cash + coinValue;
     var returnKrw = total - seed;
     var returnPct = seed > 0 ? (total / seed - 1) * 100 : 0;
@@ -438,6 +570,37 @@
     var fng = data.fng || (latestLog && latestLog.fear_greed);
     $("fngMini").textContent = fng && fng.value !== undefined ? ("공포탐욕 " + fng.value + (fng.classification ? " · " + fng.classification : "")) : "";
 
+    // FX / exchange / protection badges
+    var usdt = data.usdt_krw != null ? data.usdt_krw : scanner.usdt_krw;
+    var fxBadge = $("fxBadge");
+    if (usdt != null) {
+      fxBadge.textContent = "KRW-USDT ₩" + num(usdt, 2);
+      fxBadge.className = "badge badge-ok";
+    } else {
+      fxBadge.textContent = "KRW-USDT —";
+      fxBadge.className = "badge badge-muted";
+    }
+    var mexcStatus = data.mexc_status || scanner.mexc_status;
+    var mexcBadge = $("mexcBadge");
+    if (mexcStatus === "ok") {
+      mexcBadge.textContent = "MEXC 정상";
+      mexcBadge.className = "badge badge-ok";
+    } else if (mexcStatus) {
+      mexcBadge.textContent = "MEXC 사용 불가 (Upbit만 운용)";
+      mexcBadge.className = "badge badge-warn";
+    } else {
+      mexcBadge.textContent = "MEXC —";
+      mexcBadge.className = "badge badge-muted";
+    }
+    var protBadge = $("protBadge");
+    if (protectedCoins.length) {
+      protBadge.textContent = "🛡 보호 " + protectedCoins.length + "종목";
+      protBadge.className = "badge badge-shield";
+    } else {
+      protBadge.textContent = "🛡 보호 종목 없음";
+      protBadge.className = "badge badge-muted";
+    }
+
     // Updated & live badge
     var updated = data.updated_at;
     $("updatedAt").textContent = "업데이트: " + (updated ? timeFull(updated) + " KST" : "아직 실행 전");
@@ -457,8 +620,10 @@
     }
 
     renderChart(data.equity_history || [], seed);
-    renderMarket(market);
-    renderPositions(positions, market, summary);
+    renderPositions(positions, market, summary, data);
+    renderScanner(scanner, market);
+    renderProtected(protectedCoins, cfg, scanner);
+    renderMarketStrip(scanner, market, positions);
     renderLogs(logs);
     renderTrades(data.trades || []);
   }
@@ -467,17 +632,17 @@
     var svg = $("equityChart");
     var wrap = $("chartWrap");
     var ns = "http://www.w3.org/2000/svg";
-    svg.innerHTML = "";
     if (!history || history.length === 0) {
       wrap.innerHTML = '<div class="chart-empty">아직 자산 기록이 없습니다. 첫 사이클 실행 후 표시됩니다.</div>';
       $("chartStart").textContent = $("chartMid").textContent = $("chartEnd").textContent = "—";
       $("chartMeta").textContent = "";
       return;
     }
-    if (!wrap.querySelector("svg")) {
+    if (!wrap.querySelector("#equityChart")) {
       wrap.innerHTML = '<svg id="equityChart" viewBox="0 0 340 150" preserveAspectRatio="none" aria-label="자산 추이 차트"></svg>';
-      svg = $("equityChart");
     }
+    svg = $("equityChart");
+    svg.innerHTML = "";
     var W = 340, H = 150, padL = 6, padR = 6, padT = 12, padB = 14;
     var pts = history.map(function (h, i) {
       var v = Number(h.total_equity_krw);
@@ -489,7 +654,7 @@
 
     var min = Math.min.apply(null, pts.map(function (p) { return p.v; }).concat([seed]));
     var max = Math.max.apply(null, pts.map(function (p) { return p.v; }).concat([seed]));
-    if (max === min) { max += 1000; min -= 1000; }
+    if (max === min) { max += seed * 0.01; min -= seed * 0.01; }
     var span = max - min;
     min -= span * 0.08; max += span * 0.08;
 
@@ -501,7 +666,7 @@
     };
     var y = function (v) { return padT + (1 - (v - min) / (max - min)) * (H - padT - padB); };
 
-    // Baseline (initial seed)
+    // Baseline (initial seed = 100,000 KRW)
     var seedY = y(seed);
     var base = document.createElementNS(ns, "line");
     base.setAttribute("x1", padL); base.setAttribute("x2", W - padR);
@@ -546,31 +711,12 @@
 
     $("chartStart").textContent = timeShort(history[0].timestamp);
     $("chartEnd").textContent = timeShort(history[history.length - 1].timestamp);
-    $("chartMid").textContent = "시드선 ₩1,000,000";
+    $("chartMid").textContent = "시드선 " + krw(seed);
     $("chartMeta").textContent = history.length + "개 기록 · 최고 " + krw(Math.max.apply(null, pts.map(function (p) { return p.v; }))) +
       " · 최저 " + krw(Math.min.apply(null, pts.map(function (p) { return p.v; })));
   }
 
-  function renderMarket(market) {
-    var el = $("marketStrip");
-    var keys = ["KRW-BTC", "KRW-ETH", "KRW-XRP", "KRW-SOL", "KRW-DOGE"];
-    var html = keys.map(function (k) {
-      var m = market[k];
-      if (!m) {
-        return '<div class="mkt"><div class="sym">' + coinSym(k) + '</div><div class="px">—</div><div class="chg flat">—</div><div class="rsi">—</div></div>';
-      }
-      var c = m.change_24h_pct;
-      return '<div class="mkt">' +
-        '<div class="sym">' + esc(coinSym(k)) + '</div>' +
-        '<div class="px">' + priceFmt(m.price) + '</div>' +
-        '<div class="chg ' + dirClass(c) + '">' + pct(c, 2) + '</div>' +
-        '<div class="rsi">RSI ' + (m.rsi14_15m == null ? "—" : num(m.rsi14_15m, 1)) + '</div>' +
-        '</div>';
-    }).join("");
-    el.innerHTML = html;
-  }
-
-  function renderPositions(positions, market, summary) {
+  function renderPositions(positions, market, summary, data) {
     var el = $("positions");
     var keys = Object.keys(positions);
     $("positionCount").textContent = keys.length ? keys.length + "종목 보유" : "";
@@ -581,7 +727,12 @@
     var total = Number(summary.total_equity_krw || 0);
     var html = keys.map(function (m) {
       var p = positions[m];
-      var px = (market[m] && market[m].price) || p.avg_price || 0;
+      var md = market[m] || {};
+      var ex = p.exchange || exOf(m);
+      var sym = p.symbol || coinSym(m);
+      var name = p.name || coinKo(sym);
+      var quote = p.quote || (ex === "MEXC" ? "USDT" : "KRW");
+      var px = Number(md.price || p.last_price_krw || p.avg_price_krw || p.avg_price || 0);
       var vol = Number(p.volume || 0);
       var inv = Number(p.invested_krw || 0);
       var value = vol * px;
@@ -589,11 +740,12 @@
       var pnlPct = inv > 0 ? (value / inv - 1) * 100 : 0;
       var weight = total > 0 ? (value / total) * 100 : 0;
       var cls = dirClass(pnl);
+      var avgKrw = Number(p.avg_price_krw || (vol > 0 ? inv / vol : px));
       return '<div class="pos">' +
         '<div class="pos-top">' +
-          '<div class="coin-badge">' + esc(coinSym(m)) + '</div>' +
+          '<div class="coin-badge">' + esc(sym.slice(0, 5)) + '</div>' +
           '<div>' +
-            '<div class="pos-name">' + esc(coinKo(m)) + ' <span class="muted small">' + esc(coinSym(m)) + '</span></div>' +
+            '<div class="pos-name">' + esc(name) + ' <span class="muted small">' + esc(sym) + '</span> ' + exBadge(ex) + '</div>' +
             '<div class="pos-sub">평가금 ' + krw(value) + ' · 비중 ' + weight.toFixed(1) + '%</div>' +
           '</div>' +
           '<div class="pos-pnl ' + cls + '">' + signedKrw(pnl) +
@@ -601,14 +753,119 @@
           '</div>' +
         '</div>' +
         '<div class="pos-grid">' +
-          '<div class="kv"><div class="k">보유 수량</div><div class="v">' + volFmt(vol) + ' ' + esc(coinSym(m)) + '</div></div>' +
-          '<div class="kv"><div class="k">평균 매수가</div><div class="v">' + priceFmt(p.avg_price) + '</div></div>' +
-          '<div class="kv"><div class="k">현재가</div><div class="v">' + priceFmt(px) + '</div></div>' +
+          '<div class="kv"><div class="k">보유 수량</div><div class="v">' + volFmt(vol) + ' ' + esc(sym) + '</div></div>' +
+          '<div class="kv"><div class="k">평균 매수가</div><div class="v">' + priceFmt(avgKrw) + '</div></div>' +
+          '<div class="kv"><div class="k">현재가</div><div class="v">' + priceFmt(px) +
+            (ex === "MEXC" && md.price_native != null ? '<span class="native-sub">' + esc(nativeFmt(md.price_native, quote)) + '</span>' : '') +
+          '</div></div>' +
         '</div>' +
         '<div class="weight-bar"><div class="weight-fill" style="width:' + Math.min(100, weight).toFixed(1) + '%"></div></div>' +
       '</div>';
     }).join("");
     el.innerHTML = html;
+  }
+
+  function renderScanner(scanner, market) {
+    var body = $("scannerBody");
+    var evaluated = scanner.evaluated || [];
+    var counts = scanner.counts || {};
+    $("scanMeta").textContent = scanner.timestamp ? timeShort(scanner.timestamp) + " 스캔" : "";
+    if (evaluated.length) {
+      $("scanSummary").textContent = "Upbit " + (counts.upbit_scanned != null ? counts.upbit_scanned : "—") + "개 스캔 · " +
+        (counts.upbit_evaluated != null ? counts.upbit_evaluated : "—") + "개 평가 / MEXC " +
+        (counts.mexc_scanned != null ? counts.mexc_scanned : 0) + "개 스캔 · " +
+        (counts.mexc_evaluated != null ? counts.mexc_evaluated : 0) + "개 평가 · 보유 " +
+        (counts.held != null ? counts.held : 0) + "개 · 환율 ₩" + (scanner.usdt_krw != null ? num(scanner.usdt_krw, 2) : "—");
+    } else {
+      $("scanSummary").textContent = "아직 스캔 기록이 없습니다.";
+    }
+    if (!evaluated.length) {
+      body.innerHTML = '<tr><td colspan="9" class="empty">아직 AI가 평가한 후보 목록이 없습니다.</td></tr>';
+    } else {
+      body.innerHTML = evaluated.map(function (m) {
+        var st = m.stale ? '<span class="state-badge state-stale">시세지연</span>'
+          : (m.held ? '<span class="state-badge state-held">보유중</span>' : '<span class="state-badge state-scan">평가</span>');
+        return '<tr' + (m.held ? ' class="held-row"' : '') + '>' +
+          '<td>' + exBadge(m.exchange) + '</td>' +
+          '<td><b>' + esc(m.symbol) + '</b> <span class="muted small">' + esc(m.name || "") + '</span></td>' +
+          '<td>' + priceFmt(m.price_krw) +
+            (m.exchange === "MEXC" && m.price_native != null ? '<span class="native-sub">' + esc(nativeFmt(m.price_native, m.quote)) + '</span>' : '') +
+          '</td>' +
+          '<td class="' + dirClass(m.change_24h_pct) + '">' + pct(m.change_24h_pct, 2) + '</td>' +
+          '<td class="' + dirClass(m.change_1h_pct) + '">' + pct(m.change_1h_pct, 2) + '</td>' +
+          '<td>' + (m.rsi14_15m == null ? "—" : num(m.rsi14_15m, 1)) + '</td>' +
+          '<td>' + (m.rsi14_1h == null ? "—" : num(m.rsi14_1h, 1)) + '</td>' +
+          '<td>' + wonShort(m.volume_24h_krw) + '</td>' +
+          '<td>' + st + '</td>' +
+        '</tr>';
+      }).join("");
+    }
+
+    // Top scanned lists
+    var upTop = scanner.upbit_top || [];
+    var mxTop = scanner.mexc_top || [];
+    $("scanTopPreview").textContent = "Upbit 상위 " + upTop.length + " · MEXC 상위 " + mxTop.length;
+    function topList(title, items) {
+      if (!items.length) return '';
+      return '<div class="muted small" style="margin-top:8px;font-weight:700">' + esc(title) + '</div>' +
+        '<div class="prot-list" style="margin-top:5px">' +
+        items.map(function (it) {
+          var mark = it.held ? ' 🟡' : '';
+          return '<span class="prot-chip" style="' + (it.evaluated ? '' : 'opacity:.55') + '">' +
+            esc(it.symbol) + ' <span class="muted small">' + pct(it.change_24h_pct, 1) + '</span>' + mark + '</span>';
+        }).join("") + '</div>';
+    }
+    $("scanTopBody").innerHTML =
+      topList("UPBIT · 24h 거래대금 상위 (색상 진함 = 이번 사이클 평가)", upTop) +
+      topList("MEXC · 24h 거래량 상위 (USDT)", mxTop) +
+      (mexTop.length ? '' : '<div class="prot-note">MEXC 후보가 없습니다 (사용 불가 또는 데이터 없음).</div>');
+  }
+
+  function renderProtected(protectedCoins, cfg, scanner) {
+    var box = $("protectedBox");
+    $("protCount").textContent = protectedCoins.length ? protectedCoins.length + "종목 보호 중" : "";
+    var note = cfg.protected_note || "사용자가 기존에 홀딩 중인 종목 — 봇은 이 코인들을 스캔·매수·매도 대상에서 완전히 제외하며 절대 건드리지 않습니다.";
+    if (!protectedCoins.length) {
+      box.innerHTML = '<div class="empty" style="padding:8px 4px">🛡 보호 지정된 종목이 없습니다.<br>' +
+        '<span class="small">기존에 홀딩 중인 코인은 <code>data/state.json → config.protected_coins</code>에 적어두면<br>봇이 스캔·매수·매도에서 완전히 제외합니다. (예: ["BTC", "ETH"])</span></div>' +
+        '<div class="prot-note">' + esc(note) + '</div>';
+      return;
+    }
+    box.innerHTML = '<div class="prot-list">' +
+      protectedCoins.map(function (c) { return '<span class="prot-chip">🛡 ' + esc(c) + '</span>'; }).join("") +
+      '</div><div class="prot-note">' + esc(note) + ' 봇은 오직 자기 시드(10만 원)와 자기가 연 포지션만 운용합니다.</div>';
+  }
+
+  function renderMarketStrip(scanner, market, positions) {
+    var el = $("marketStrip");
+    var items = scanner.evaluated || [];
+    var keys = [];
+    // Held positions first, then top evaluated by order
+    Object.keys(positions).forEach(function (k) { if (keys.indexOf(k) < 0) keys.push(k); });
+    items.forEach(function (m) { if (keys.length < 6 && keys.indexOf(m.key) < 0) keys.push(m.key); });
+    if (!keys.length) keys = Object.keys(market).slice(0, 6);
+    if (!keys.length) {
+      el.innerHTML = '<div class="empty" style="grid-column:1/-1">시장 데이터가 아직 없습니다.</div>';
+      return;
+    }
+    el.innerHTML = keys.slice(0, 6).map(function (k) {
+      var m = market[k];
+      var sc = null;
+      if (!m) { items.forEach(function (it) { if (it.key === k) sc = it; }); }
+      var src = m || sc;
+      if (!src) {
+        return '<div class="mkt"><div class="sym">' + esc(coinSym(k)) + '</div><div class="px">—</div><div class="chg flat">—</div><div class="rsi">—</div></div>';
+      }
+      var ex = src.exchange || exOf(k);
+      var c = src.change_24h_pct;
+      var rsi = src.rsi14_15m;
+      return '<div class="mkt">' +
+        '<div class="sym">' + esc(src.symbol || coinSym(k)) + ' ' + exBadge(ex) + '</div>' +
+        '<div class="px">' + priceFmt(src.price_krw != null ? src.price_krw : src.price) + '</div>' +
+        '<div class="chg ' + dirClass(c) + '">' + pct(c, 2) + '</div>' +
+        '<div class="rsi">RSI ' + (rsi == null ? "—" : num(rsi, 1)) + '</div>' +
+        '</div>';
+    }).join("");
   }
 
   function renderLogs(logs) {
@@ -627,11 +884,14 @@
         var resCls = res.indexOf("EXECUTED") === 0 ? "exec" : res.indexOf("SKIPPED") === 0 ? "skip" : "";
         var resLabel = res.indexOf("EXECUTED") === 0 ? "✅ " + res.replace("EXECUTED ", "체결: ")
           : res.indexOf("SKIPPED") === 0 ? "⏭ " + res.replace("SKIPPED", "보류:") : "";
-        var ratioTxt = (d.action === "BUY" || d.action === "SELL") && d.ratio ? "비중 " + Math.round(d.ratio * 100) + "%" : "";
+        var ratioTxt = (d.action === "BUY" || d.action === "SELL") && d.ratio ? (d.ratio >= 1 ? "비중 100% (몰빵)" : "비중 " + Math.round(d.ratio * 100) + "%") : "";
+        var ex = d.exchange || exOf(d.market);
+        var sym = d.coin || coinSym(d.market);
+        var nm = d.name || coinKo(sym);
         return '<div class="dec">' +
           '<div class="dec-tag tag-' + esc(d.action) + '">' + esc(d.action) + '</div>' +
           '<div class="dec-main">' +
-            '<div class="dec-market">' + esc(coinKo(d.market)) + ' <span class="muted small">' + esc(coinSym(d.market)) + '</span>' +
+            '<div class="dec-market">' + exBadge(ex) + ' ' + esc(nm) + ' <span class="muted small">' + esc(sym) + '</span>' +
               '<span class="ratio">' + esc(ratioTxt) + '</span></div>' +
             '<div class="dec-reason">' + esc(d.reason) + '</div>' +
             (resLabel ? '<div class="dec-result ' + resCls + '">' + esc(resLabel) + '</div>' : '') +
@@ -640,6 +900,10 @@
       }).join("");
       var executedCount = (log.trades_executed || []).length;
       var fngTxt = log.fear_greed && log.fear_greed.value !== undefined ? "공포탐욕 " + log.fear_greed.value : "";
+      var metaBits = [];
+      if (log.evaluated_count != null) metaBits.push("평가 " + log.evaluated_count + "종목");
+      if (log.usdt_krw != null) metaBits.push("USDT ₩" + num(log.usdt_krw, 0));
+      if (log.exchange_status) metaBits.push("MEXC " + (log.exchange_status.MEXC === "ok" ? "정상" : "불가"));
       return '<details class="log" ' + (idx === 0 ? "open" : "") + '>' +
         '<summary>' +
           '<span class="log-time">' + esc(timeShort(log.timestamp)) + '</span>' +
@@ -652,7 +916,7 @@
           '<div class="log-summary-text">' + esc(log.market_summary || "") + '</div>' +
           decHtml +
           '<div class="log-meta"><span>' + esc(timeFull(log.timestamp)) + ' KST</span><span>' +
-            esc((log.model || "") + (fngTxt ? " · " + fngTxt : "")) + '</span></div>' +
+            esc((log.model || "") + (metaBits.length ? " · " + metaBits.join(" · ") : "") + (fngTxt ? " · " + fngTxt : "")) + '</span></div>' +
         '</div>' +
       '</details>';
     }).join("");
@@ -663,7 +927,7 @@
     var body = $("tradesBody");
     $("tradeCount").textContent = trades.length ? "총 " + trades.length + "건 (최신순)" : "";
     if (!trades.length) {
-      body.innerHTML = '<tr><td colspan="8" class="empty">아직 체결된 매매가 없습니다.</td></tr>';
+      body.innerHTML = '<tr><td colspan="9" class="empty">아직 체결된 매매가 없습니다.</td></tr>';
       return;
     }
     var list = trades.slice().reverse(); // newest first
@@ -673,12 +937,17 @@
       var pnlHtml = isBuy ? '<span class="muted">—</span>'
         : (pnl === null || pnl === undefined ? '<span class="muted">—</span>'
           : '<span class="' + dirClass(pnl) + '">' + signedKrw(pnl) + '</span>');
+      var ex = t.exchange || exOf(t.market);
+      var sym = t.coin || coinSym(t.market);
+      var pxKrw = t.price_krw != null ? t.price_krw : t.price;
+      var nativeQuoted = (ex === "MEXC" && t.price != null) ? '<span class="native-sub">' + esc(nativeFmt(t.price, t.quote || "USDT")) + '</span>' : '';
       return '<tr>' +
         '<td>' + esc(timeShort(t.timestamp)) + '</td>' +
-        '<td><b>' + esc(coinSym(t.market)) + '</b></td>' +
+        '<td>' + exBadge(ex) + '</td>' +
+        '<td><b>' + esc(sym) + '</b></td>' +
         '<td class="' + (isBuy ? "t-buy" : "t-sell") + '">' + (isBuy ? "매수" : "매도") + '</td>' +
-        '<td>' + priceFmt(t.price) + '</td>' +
-        '<td>' + volFmt(t.volume) + ' ' + esc(coinSym(t.market)) + '</td>' +
+        '<td>' + priceFmt(pxKrw) + nativeQuoted + '</td>' +
+        '<td>' + volFmt(t.volume) + ' ' + esc(sym) + '</td>' +
         '<td>' + krw(t.amount_krw) + '</td>' +
         '<td>' + pnlHtml + '</td>' +
         '<td class="reason">' + esc(t.reason || "") + '</td>' +

@@ -1,18 +1,33 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-24/7 AI Autonomous Crypto Paper Trading Bot (Upbit + Gemini)
-------------------------------------------------------------
-- Reads live Upbit public market data (no Upbit key required) for 5 KRW markets.
-- Asks Google Gemini to act as a risk-managed paper trader and return JSON decisions.
-- Enforces strict portfolio guardrails in Python and records every action in data/state.json.
-- This is a VIRTUAL simulation (1,000,000 KRW virtual seed). No real orders are placed.
+24/7 AI Autonomous Crypto Paper Trading Bot v2 — Upbit (KRW) + MEXC (USDT) + Gemini
+------------------------------------------------------------------------------------
+- Every ~15 minutes the bot scans the market on its own (no fixed coin list):
+    * Upbit: top ~20 KRW markets ranked by 24h KRW trade value (acc_trade_price_24h)
+    * MEXC : top ~15 USDT spot pairs ranked by 24h quote volume
+    * Stablecoins / leveraged tokens are filtered out; EVERY coin currently held in
+      `positions` is always included so open positions are never dropped.
+- Fetches 15m / 1h candles for the top candidates (top 12 Upbit + top 10 MEXC + held)
+  and computes RSI(14), EMA(9)/EMA(21), 1h / 4h momentum.
+- Asks Google Gemini to manage a virtual 100,000 KRW portfolio across both exchanges.
+  Position sizing is fully autonomous: from tiny probes up to 100% all-in ("몰빵").
+- MEXC USDT prices and PnL are converted to KRW with the live Upbit KRW-USDT rate so
+  the whole portfolio is accounted in a single KRW ledger.
+- If MEXC returns HTTP 403/451 (geo-block) on a runner, the bot records
+  mexc_status="unavailable" and keeps running on Upbit without crashing.
+- Protected coins (state.json -> config.protected_coins, or the PROTECTED_COINS env var):
+  coins the user ALREADY holds outside the bot. They are completely excluded from the
+  scan, candidate list, AI decisions, BUY and SELL execution — the bot only ever manages
+  its own 100,000 KRW seed and the positions the bot itself opened (`positions`).
+- This is a VIRTUAL simulation. No real orders are ever placed.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -25,36 +40,65 @@ import requests
 # ----------------------------------------------------------------------------
 # Configuration
 # ----------------------------------------------------------------------------
+VERSION = 2
 KST = ZoneInfo("Asia/Seoul")
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 STATE_PATH = DATA_DIR / "state.json"
 
-MARKETS = ["KRW-BTC", "KRW-ETH", "KRW-XRP", "KRW-SOL", "KRW-DOGE"]
-COIN_NAMES = {
-    "KRW-BTC": "비트코인",
-    "KRW-ETH": "이더리움",
-    "KRW-XRP": "리플",
-    "KRW-SOL": "솔라나",
-    "KRW-DOGE": "도지코인",
-}
+INITIAL_SEED_KRW = 100_000      # v2: 10만 원 시드
+FEE_RATE = 0.0005               # 0.05% taker fee (Upbit KRW / MEXC USDT spot standard)
+MIN_ORDER_KRW = 5_000           # Minimum order on Upbit (KRW)
+MIN_ORDER_USDT = 5.0            # Minimum order on MEXC (~5 USDT)
 
-INITIAL_SEED_KRW = 1_000_000
-FEE_RATE = 0.0005            # 0.05% Upbit KRW market fee
-MIN_ORDER_KRW = 5_000        # Minimum order size (KRW)
-MAX_POSITION_RATIO = 0.35    # Max 35% of total equity per single coin
-MAX_TRADES = 200             # Keep latest N trades
-MAX_LOGS = 100               # Keep latest N analysis logs
-MAX_EQUITY_HISTORY = 500     # Keep latest N equity snapshots
+# Coins the user already holds outside the bot: NEVER scanned, bought, sold or touched.
+# Edit state.json -> config.protected_coins (e.g. ["BTC", "ETH"] or ["UPBIT:KRW-BTC"])
+# or pass the PROTECTED_COINS env var as a comma-separated list.
+DEFAULT_PROTECTED_COINS: list[str] = []
+PROTECTED_NOTE = ("사용자가 기존에 홀딩 중인 종목 — 봇은 이 코인들을 스캔·매수·매도·손절 대상에서 "
+                  "완전히 제외하며 절대 건드리지 않습니다. 봇은 자기 시드와 자기가 연 포지션만 관리합니다.")
+
+SCAN_UPBIT_TOP = 20             # Scan top 20 KRW markets by 24h trade value
+SCAN_MEXC_TOP = 15              # Scan top 15 USDT pairs by 24h quote volume
+EVAL_UPBIT_TOP = 12             # Fetch candles / evaluate top 12 Upbit candidates
+EVAL_MEXC_TOP = 10              # Fetch candles / evaluate top 10 MEXC candidates
+
+MAX_TRADES = 200                # Keep latest N trades
+MAX_LOGS = 100                  # Keep latest N analysis logs
+MAX_EQUITY_HISTORY = 500        # Keep latest N equity snapshots
 
 UPBIT_BASE = "https://api.upbit.com/v1"
+MEXC_BASE = "https://api.mexc.com/api/v3"
 FNG_URL = "https://api.alternative.me/fng/?limit=1"
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"]
 
 HTTP_HEADERS = {
-    "User-Agent": "ai-coin-paper-trader/1.0 (paper trading simulation)",
+    "User-Agent": "ai-coin-paper-trader/2.0 (paper trading simulation)",
     "Accept": "application/json",
 }
+
+# Display-name fallbacks (Upbit's own Korean names take precedence when available)
+COIN_NAMES = {
+    "BTC": "비트코인", "ETH": "이더리움", "XRP": "리플", "SOL": "솔라나", "DOGE": "도지코인",
+    "BNB": "바이낸스코인", "ADA": "에이다", "TRX": "트론", "LTC": "라이트코인", "BCH": "비트코인캐시",
+    "XLM": "스텔라루멘", "LINK": "체인링크", "AVAX": "아발란체", "SUI": "수이", "NEAR": "니어",
+    "UNI": "유니스왑", "ENA": "에테나", "PEPE": "페페", "WLD": "월드코인", "FET": "페치",
+    "HYPE": "하이퍼리퀴드", "TAO": "비탈릭", "PUMP": "펌프", "INJ": "인젝티브", "GALA": "갈라",
+    "FIL": "파일코인", "HBAR": "헤데라", "TRUMP": "트럼프", "AERO": "에어로드롬", "STRK": "스타크넷",
+    "ZRO": "레이어제로", "ETHFI": "이더파이", "XPL": "플라즈마", "LIT": "리트", "SC": "시아코인",
+    "EGLD": "멀티버스X", "IQ": "아이큐", "WLFI": "월드리버티파이낸셜", "MMT": "모멘텀",
+}
+
+# Stablecoins / pegged assets that should never be traded as "coins"
+STABLE_BASES = {
+    "USDT", "USDC", "DAI", "FDUSD", "TUSD", "BUSD", "USDE", "USDD", "USDS", "PYUSD",
+    "USDP", "GUSD", "FRAX", "UST", "USTC", "EUR", "EURC", "EURT", "AEUR", "RLUSD",
+    "LUSD", "SUSD", "OUSD", "USD1", "USDJ", "USDX", "USDR", "USDF", "EUSD", "CRVUSD",
+    "TGBP", "XSGD", "IDRT", "BIDR", "JPYC", "USAT", "XUSD", "USDG", "USDL", "USDM",
+    "USDO", "DOLA", "MIM", "XAUT", "PAXG", "USDY", "BUCK", "TCUSD",
+}
+# Real coins whose ticker happens to end in "UP" / "DOWN"
+LEVERAGED_NAMES_ALLOW = {"JUP", "SYRUP"}
 
 
 # ----------------------------------------------------------------------------
@@ -81,11 +125,114 @@ def http_get_json(url: str, params: dict[str, Any] | None = None,
             if resp.status_code == 200:
                 return resp.json()
             last_err = RuntimeError(f"GET {url} -> HTTP {resp.status_code}")
+            # Geo-block / forbidden / not found: retrying will not help
+            if resp.status_code in (400, 401, 403, 404, 451):
+                break
         except Exception as exc:  # network / JSON errors
             last_err = exc
         if attempt < retries - 1:
             time.sleep(1.5 * (attempt + 1))
-    raise RuntimeError(f"Request failed after {retries} attempts: {url}: {last_err}")
+    raise RuntimeError(f"Request failed: {url}: {last_err}")
+
+
+# ----------------------------------------------------------------------------
+# Key helpers  (positions & markets are keyed "UPBIT:KRW-BTC", "MEXC:BTCUSDT")
+# ----------------------------------------------------------------------------
+def make_key(exchange: str, pair: str) -> str:
+    return f"{exchange}:{pair}"
+
+
+def split_key(key: str) -> tuple[str, str]:
+    if ":" in key:
+        ex, _, pair = key.partition(":")
+        return ex.upper(), pair
+    return "UPBIT", key
+
+
+# ----------------------------------------------------------------------------
+# Protected coins (user's existing holdings — the bot must never touch them)
+# ----------------------------------------------------------------------------
+def get_protected_coins(state: dict[str, Any]) -> list[str]:
+    """Protected entries from state.json -> config.protected_coins (+ PROTECTED_COINS env)."""
+    cfg = state.get("config") or {}
+    coins = cfg.get("protected_coins") or []
+    if isinstance(coins, str):
+        coins = [c.strip() for c in coins.split(",") if c.strip()]
+    raw: list[Any] = list(coins) if isinstance(coins, list) else []
+    env_val = os.environ.get("PROTECTED_COINS", "")
+    if env_val:
+        raw.extend(c.strip() for c in env_val.split(",") if c.strip())
+    out: list[str] = []
+    seen: set[str] = set()
+    for c in raw:
+        if not isinstance(c, str):
+            continue
+        norm = c.strip().upper()
+        if norm and norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return out
+
+
+def _protected_entry(entry: str) -> tuple[str, str | None, str]:
+    """Parse a protected entry into (kind, exchange, value).
+
+    - 'UPBIT:KRW-BTC' -> ('pair', 'UPBIT', 'KRW-BTC')
+    - 'KRW-BTC'       -> ('pair', 'UPBIT', 'KRW-BTC')
+    - 'BTCUSDT'       -> ('pair', 'MEXC', 'BTCUSDT')
+    - 'BTC'           -> ('symbol', None, 'BTC')  (blocks the coin on EVERY exchange)
+    """
+    u = entry.strip().upper()
+    if ":" in u:
+        ex, _, pair = u.partition(":")
+        return "pair", ex, pair
+    if "-" in u:
+        return "pair", "UPBIT", u
+    if u.endswith("USDT") and len(u) > 4:
+        return "pair", "MEXC", u
+    return "symbol", None, u
+
+
+def is_protected(exchange: str, pair: str, symbol: str,
+                 protected: list[str] | None) -> bool:
+    if not protected:
+        return False
+    ex = (exchange or "").upper()
+    pr = (pair or "").upper()
+    sym = (symbol or "").upper()
+    for entry in protected:
+        kind, p_ex, val = _protected_entry(entry)
+        if kind == "pair":
+            if p_ex == ex and val == pr:
+                return True
+        elif kind == "symbol":
+            if val == sym:
+                return True
+    return False
+
+
+def pair_symbol(exchange: str, pair: str) -> str:
+    pr = (pair or "").upper()
+    if exchange == "UPBIT" and "-" in pr:
+        return pr.split("-", 1)[1]
+    if exchange == "MEXC" and pr.endswith("USDT") and len(pr) > 4:
+        return pr[:-4]
+    return pr
+
+
+def is_stable_or_leveraged(base: str) -> bool:
+    b = (base or "").upper().strip()
+    if not b:
+        return True
+    if b in STABLE_BASES:
+        return True
+    if b.startswith("USD") or b.endswith("USD"):
+        return True
+    if re.search(r"(2L|2S|3L|3S|5L|5S)$", b):
+        return True
+    if re.search(r"(UP|DOWN)$", b) and b not in LEVERAGED_NAMES_ALLOW:
+        return True
+    return False
 
 
 # ----------------------------------------------------------------------------
@@ -93,9 +240,10 @@ def http_get_json(url: str, params: dict[str, Any] | None = None,
 # ----------------------------------------------------------------------------
 def default_state() -> dict[str, Any]:
     return {
+        "version": VERSION,
         "initial_seed_krw": INITIAL_SEED_KRW,
         "cash_krw": float(INITIAL_SEED_KRW),
-        "positions": {},          # market -> {volume, avg_price, invested_krw}
+        "positions": {},          # "UPBIT:KRW-BTC" -> {volume, avg_price, ...}
         "trades": [],             # latest 200 executed trades
         "logs": [],               # latest 100 AI analysis logs
         "equity_history": [],     # latest 500 equity snapshots
@@ -103,8 +251,16 @@ def default_state() -> dict[str, Any]:
         "updated_at": None,
         "model_used": None,
         "summary": {},
-        "market": {},
+        "market": {},             # unified key -> last evaluated market snapshot
+        "scanner": {},            # last scan result (top lists + evaluated candidates)
+        "usdt_krw": None,         # live KRW-USDT rate from Upbit
+        "mexc_status": None,      # "ok" | "unavailable"
+        "exchange_status": {},
         "fng": None,
+        "config": {
+            "protected_coins": list(DEFAULT_PROTECTED_COINS),  # 사용자 기존 홀딩 — 봇 절대 개입 금지
+            "protected_note": PROTECTED_NOTE,
+        },
     }
 
 
@@ -113,9 +269,27 @@ def load_state() -> dict[str, Any]:
         try:
             with open(STATE_PATH, "r", encoding="utf-8") as fh:
                 state = json.load(fh)
+            if int(state.get("version", 1)) != VERSION:
+                # v1 -> v2: fresh 100,000 KRW restart (v2 resets the ledger cleanly)
+                print(f"[INFO] Legacy state version {state.get('version', 1)} detected; "
+                      f"starting fresh v2 state with {INITIAL_SEED_KRW:,} KRW seed.",
+                      file=sys.stderr)
+                return default_state()
             base = default_state()
             for key, val in base.items():
                 state.setdefault(key, val)
+            # Ensure the protection config always exists and is well-formed
+            cfg = state.get("config")
+            if not isinstance(cfg, dict):
+                cfg = {}
+                state["config"] = cfg
+            coins = cfg.get("protected_coins")
+            if isinstance(coins, str):
+                coins = [c.strip() for c in coins.split(",") if c.strip()]
+            if not isinstance(coins, list):
+                coins = list(DEFAULT_PROTECTED_COINS)
+            cfg["protected_coins"] = [str(c).strip() for c in coins if str(c).strip()]
+            cfg.setdefault("protected_note", PROTECTED_NOTE)
             return state
         except Exception as exc:
             print(f"[WARN] Could not read state.json ({exc}); starting from initial state.",
@@ -132,44 +306,227 @@ def save_state(state: dict[str, Any]) -> None:
 
 
 # ----------------------------------------------------------------------------
-# Upbit public market data
+# Market scanners
 # ----------------------------------------------------------------------------
-def fetch_tickers() -> dict[str, dict[str, Any]]:
-    data = http_get_json(f"{UPBIT_BASE}/ticker", {"markets": ",".join(MARKETS)})
-    out: dict[str, dict[str, Any]] = {}
-    for row in data:
-        market = row.get("market")
-        if market in MARKETS:
-            out[market] = {
-                "price": float(row.get("trade_price", 0.0)),
-                "change_24h_pct": round(float(row.get("signed_change_rate", 0.0)) * 100.0, 2),
-                "acc_trade_price_24h": float(row.get("acc_trade_price_24h", 0.0)),
-                "acc_trade_volume_24h": float(row.get("acc_trade_volume_24h", 0.0)),
-                "high_24h": float(row.get("high_price", 0.0)),
-                "low_24h": float(row.get("low_price", 0.0)),
-            }
-    missing = [m for m in MARKETS if m not in out]
-    if missing:
-        raise RuntimeError(f"Upbit ticker missing markets: {missing}")
-    return out
+def scan_upbit(protected: list[str] | None = None) -> list[dict[str, Any]]:
+    """All Upbit KRW markets, ranked by 24h KRW trade value, filtered (incl. protected)."""
+    rows = http_get_json(f"{UPBIT_BASE}/ticker/all", {"quote_currencies": "KRW"}, timeout=25)
+    items: list[dict[str, Any]] = []
+    for r in rows or []:
+        market = str(r.get("market", ""))
+        if not market.startswith("KRW-"):
+            continue
+        base = market.split("-", 1)[1]
+        if is_stable_or_leveraged(base):
+            continue
+        if is_protected("UPBIT", market, base, protected):
+            continue
+        try:
+            price = float(r.get("trade_price") or 0.0)
+            volume_krw = float(r.get("acc_trade_price_24h") or 0.0)
+            chg = float(r.get("signed_change_rate") or 0.0) * 100.0
+            high = float(r.get("high_price") or 0.0)
+            low = float(r.get("low_price") or 0.0)
+            vol_coin = float(r.get("acc_trade_volume_24h") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if price <= 0 or volume_krw <= 0:
+            continue
+        items.append({
+            "exchange": "UPBIT",
+            "pair": market,
+            "symbol": base,
+            "name": COIN_NAMES.get(base, base),
+            "quote": "KRW",
+            "price_native": price,
+            "price_krw": price,
+            "change_24h_pct": round(chg, 2),
+            "volume_24h_native": volume_krw,
+            "volume_24h_krw": round(volume_krw),
+            "volume_24h_coin": vol_coin,
+            "high_native": high,
+            "low_native": low,
+        })
+    items.sort(key=lambda x: x["volume_24h_krw"], reverse=True)
+    return items
 
 
-def fetch_candles(market: str, unit_minutes: int, count: int = 200) -> list[dict[str, Any]]:
-    """Fetch minute candles, returned oldest -> newest."""
+def build_upbit_item(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Build a scan item from a single Upbit /ticker row (held-coin fallback)."""
+    market = str(row.get("market", ""))
+    if not market.startswith("KRW-"):
+        return None
+    base = market.split("-", 1)[1]
+    try:
+        price = float(row.get("trade_price") or 0.0)
+        volume_krw = float(row.get("acc_trade_price_24h") or 0.0)
+        chg = float(row.get("signed_change_rate") or 0.0) * 100.0
+        high = float(row.get("high_price") or 0.0)
+        low = float(row.get("low_price") or 0.0)
+        vol_coin = float(row.get("acc_trade_volume_24h") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if price <= 0:
+        return None
+    return {
+        "exchange": "UPBIT", "pair": market, "symbol": base,
+        "name": COIN_NAMES.get(base, base), "quote": "KRW",
+        "price_native": price, "price_krw": price,
+        "change_24h_pct": round(chg, 2),
+        "volume_24h_native": volume_krw, "volume_24h_krw": round(volume_krw),
+        "volume_24h_coin": vol_coin, "high_native": high, "low_native": low,
+    }
+
+
+def fetch_upbit_market_names() -> dict[str, str]:
+    try:
+        rows = http_get_json(f"{UPBIT_BASE}/market/all", {"isDetails": "false"}, timeout=20)
+        return {
+            str(r.get("market")): (r.get("korean_name") or r.get("english_name") or str(r.get("market")))
+            for r in rows or []
+            if str(r.get("market", "")).startswith("KRW-")
+        }
+    except Exception as exc:
+        print(f"[WARN] Upbit market names unavailable: {exc}", file=sys.stderr)
+        return {}
+
+
+def fetch_usdt_krw(state: dict[str, Any]) -> float | None:
+    """Live KRW-USDT rate from Upbit (falls back to last stored rate)."""
+    try:
+        data = http_get_json(f"{UPBIT_BASE}/ticker", {"markets": "KRW-USDT"}, timeout=15)
+        rate = float(data[0].get("trade_price", 0.0))
+        if rate > 0:
+            return round(rate, 2)
+    except Exception as exc:
+        print(f"[WARN] KRW-USDT rate unavailable: {exc}", file=sys.stderr)
+    stored = state.get("usdt_krw")
+    try:
+        if stored and float(stored) > 0:
+            return float(stored)
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def krw_convert(native: float, rate: float) -> float:
+    """Convert a native price to KRW with sensible precision (no float noise)."""
+    v = float(native) * float(rate)
+    if abs(v) >= 1:
+        return round(v, 2)
+    return round(v, 8)
+
+
+def build_mexc_item(row: dict[str, Any], usdt_krw: float) -> dict[str, Any] | None:
+    sym = str(row.get("symbol", "")).upper()
+    if not sym.endswith("USDT") or sym == "USDT":
+        return None
+    base = sym[:-4]
+    if is_stable_or_leveraged(base):
+        return None
+    try:
+        price = float(row.get("lastPrice") or 0.0)
+        quote_volume = float(row.get("quoteVolume") or 0.0)
+        chg = float(row.get("priceChangePercent") or 0.0)
+        high = float(row.get("highPrice") or 0.0)
+        low = float(row.get("lowPrice") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if price <= 0 or quote_volume <= 0:
+        return None
+    rate = float(usdt_krw)
+    return {
+        "exchange": "MEXC", "pair": sym, "symbol": base,
+        "name": COIN_NAMES.get(base, base), "quote": "USDT",
+        "price_native": price, "price_krw": krw_convert(price, rate),
+        "change_24h_pct": round(chg, 2),
+        "volume_24h_native": quote_volume,
+        "volume_24h_krw": round(quote_volume * rate),
+        "high_native": high, "low_native": low,
+        "usdt_krw": rate,
+    }
+
+
+def scan_mexc(usdt_krw: float, protected: list[str] | None = None) -> list[dict[str, Any]]:
+    """All MEXC USDT spot pairs, ranked by 24h quote volume, filtered (incl. protected)."""
+    rows = http_get_json(f"{MEXC_BASE}/ticker/24hr", timeout=30)
+    items: list[dict[str, Any]] = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        item = build_mexc_item(r, usdt_krw)
+        if item and not is_protected("MEXC", item["pair"], item["symbol"], protected):
+            items.append(item)
+    items.sort(key=lambda x: x["volume_24h_native"], reverse=True)
+    return items
+
+
+def fetch_mexc_single_ticker(pair: str, usdt_krw: float) -> dict[str, Any] | None:
+    try:
+        row = http_get_json(f"{MEXC_BASE}/ticker/24hr", {"symbol": pair}, timeout=15, retries=2)
+        if isinstance(row, list):
+            row = row[0] if row else None
+        if isinstance(row, dict):
+            return build_mexc_item(row, usdt_krw)
+    except Exception as exc:
+        print(f"[WARN] MEXC single ticker {pair} failed: {exc}", file=sys.stderr)
+    return None
+
+
+def fetch_upbit_single_ticker(pair: str) -> dict[str, Any] | None:
+    try:
+        rows = http_get_json(f"{UPBIT_BASE}/ticker", {"markets": pair}, timeout=15, retries=2)
+        if rows:
+            return build_upbit_item(rows[0])
+    except Exception as exc:
+        print(f"[WARN] Upbit single ticker {pair} failed: {exc}", file=sys.stderr)
+    return None
+
+
+# ----------------------------------------------------------------------------
+# Candles & indicators
+# ----------------------------------------------------------------------------
+def fetch_upbit_candles(pair: str, unit_minutes: int, count: int = 200) -> list[dict[str, Any]]:
+    """Fetch Upbit minute candles, returned oldest -> newest."""
     rows = http_get_json(
         f"{UPBIT_BASE}/candles/minutes/{unit_minutes}",
-        {"market": market, "count": count},
+        {"market": pair, "count": count},
     )
+    time.sleep(0.05)
     candles = []
-    for r in reversed(rows):  # Upbit returns newest first
+    for r in reversed(rows):
         candles.append({
-            "ts_kst": r.get("candle_date_time_kst"),
+            "ts": r.get("candle_date_time_kst"),
             "open": float(r.get("opening_price", 0.0)),
             "high": float(r.get("high_price", 0.0)),
             "low": float(r.get("low_price", 0.0)),
             "close": float(r.get("trade_price", 0.0)),
             "volume": float(r.get("candle_acc_trade_volume", 0.0)),
             "value": float(r.get("candle_acc_trade_price", 0.0)),
+        })
+    return candles
+
+
+def fetch_mexc_candles(pair: str, interval: str, count: int = 200) -> list[dict[str, Any]]:
+    """Fetch MEXC spot klines (interval '15m' or '60m'), returned oldest -> newest."""
+    rows = http_get_json(
+        f"{MEXC_BASE}/klines",
+        {"symbol": pair, "interval": interval, "limit": count},
+    )
+    time.sleep(0.05)
+    candles = []
+    for r in rows:
+        if not isinstance(r, list) or len(r) < 6:
+            continue
+        ts = datetime.fromtimestamp(int(r[0]) / 1000.0, KST).isoformat(timespec="seconds")
+        candles.append({
+            "ts": ts,
+            "open": float(r[1]),
+            "high": float(r[2]),
+            "low": float(r[3]),
+            "close": float(r[4]),
+            "volume": float(r[5]),
+            "value": float(r[7]) if len(r) > 7 and r[7] is not None else 0.0,
         })
     return candles
 
@@ -199,48 +556,67 @@ def compute_ema(closes: list[float], period: int) -> float | None:
     ema = sum(closes[:period]) / period
     for price in closes[period:]:
         ema = price * k + ema * (1 - k)
-    return round(ema, 4)
+    return round(ema, 6)
 
 
-def pct_change(new: float, old: float) -> float | None:
+def pct_change(new: float, old: float | None) -> float | None:
     if old is None or old <= 0:
         return None
     return round((new / old - 1.0) * 100.0, 2)
 
 
-def compute_market_data(tickers: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    market_data: dict[str, dict[str, Any]] = {}
-    for market in MARKETS:
-        c15 = fetch_candles(market, 15, 200)
-        c60 = fetch_candles(market, 60, 200)
-        closes15 = [c["close"] for c in c15]
-        closes60 = [c["close"] for c in c60]
-        ticker = tickers[market]
-        price = ticker["price"] if ticker["price"] > 0 else (closes15[-1] if closes15 else 0.0)
+def evaluate_candidate(item: dict[str, Any], usdt_krw: float) -> dict[str, Any]:
+    """Fetch 15m/1h candles and build the unified KRW market entry."""
+    ex = item["exchange"]
+    pair = item["pair"]
+    if ex == "UPBIT":
+        c15 = fetch_upbit_candles(pair, 15, 200)
+        c60 = fetch_upbit_candles(pair, 60, 200)
+        rate = 1.0
+    else:
+        c15 = fetch_mexc_candles(pair, "15m", 200)
+        c60 = fetch_mexc_candles(pair, "60m", 200)
+        rate = float(usdt_krw)
 
-        # ~1h ago = 4 x 15m candles back, ~4h ago = 16 x 15m candles back
-        chg_1h = pct_change(price, closes15[-4]) if len(closes15) >= 4 else None
-        chg_4h = pct_change(price, closes15[-16]) if len(closes15) >= 16 else None
+    closes15 = [c["close"] for c in c15]
+    closes60 = [c["close"] for c in c60]
+    ticker_price = float(item.get("price_native") or 0.0)
+    price_native = ticker_price if ticker_price > 0 else (closes15[-1] if closes15 else 0.0)
+    price_krw = krw_convert(price_native, rate)
 
-        market_data[market] = {
-            "name": COIN_NAMES.get(market, market),
-            "price": price,
-            "change_24h_pct": ticker["change_24h_pct"],
-            "change_1h_pct": chg_1h,
-            "change_4h_pct": chg_4h,
-            "volume_24h_krw": round(ticker["acc_trade_price_24h"]),
-            "volume_24h_coin": ticker["acc_trade_volume_24h"],
-            "high_24h": ticker["high_24h"],
-            "low_24h": ticker["low_24h"],
-            "rsi14_15m": compute_rsi(closes15, 14),
-            "rsi14_1h": compute_rsi(closes60, 14),
-            "ema9_15m": compute_ema(closes15, 9),
-            "ema21_15m": compute_ema(closes15, 21),
-            "ema9_1h": compute_ema(closes60, 9),
-            "ema21_1h": compute_ema(closes60, 21),
-            "last_candle_15m_kst": c15[-1]["ts_kst"] if c15 else None,
-        }
-    return market_data
+    chg_1h = pct_change(price_native, closes15[-4]) if len(closes15) >= 4 else None
+    chg_4h = pct_change(price_native, closes15[-16]) if len(closes15) >= 16 else None
+    high_native = float(item.get("high_native") or 0.0)
+    low_native = float(item.get("low_native") or 0.0)
+
+    return {
+        "exchange": ex,
+        "pair": pair,
+        "symbol": item["symbol"],
+        "name": item.get("name") or item["symbol"],
+        "quote": "USDT" if ex == "MEXC" else "KRW",
+        "price": price_krw,                       # unified KRW price
+        "price_native": price_native,             # KRW (Upbit) or USDT (MEXC)
+        "price_krw": price_krw,
+        "usdt_krw": round(rate, 2) if ex == "MEXC" else None,
+        "change_24h_pct": item.get("change_24h_pct"),
+        "change_1h_pct": chg_1h,
+        "change_4h_pct": chg_4h,
+        "volume_24h_krw": item.get("volume_24h_krw"),
+        "volume_24h_native": item.get("volume_24h_native"),
+        "high_24h": krw_convert(high_native, rate) if high_native > 0 else None,
+        "low_24h": krw_convert(low_native, rate) if low_native > 0 else None,
+        "high_24h_native": high_native or None,
+        "low_24h_native": low_native or None,
+        "rsi14_15m": compute_rsi(closes15, 14),
+        "rsi14_1h": compute_rsi(closes60, 14),
+        "ema9_15m": compute_ema(closes15, 9),
+        "ema21_15m": compute_ema(closes15, 21),
+        "ema9_1h": compute_ema(closes60, 9),
+        "ema21_1h": compute_ema(closes60, 21),
+        "last_candle_15m_kst": c15[-1]["ts"] if c15 else None,
+        "stale": False,
+    }
 
 
 def fetch_fear_greed() -> dict[str, Any] | None:
@@ -257,13 +633,101 @@ def fetch_fear_greed() -> dict[str, Any] | None:
         return None
 
 
+def stale_entry_from_state(key: str, prev: dict[str, Any] | None,
+                           pos: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Fallback entry when live data for a held coin cannot be fetched."""
+    if prev and float(prev.get("price", 0.0) or 0.0) > 0:
+        entry = dict(prev)
+        entry["stale"] = True
+        return entry
+    if pos and float(pos.get("last_price_krw", 0.0) or 0.0) > 0:
+        ex, pair = split_key(key)
+        symbol = pos.get("symbol") or (pair.split("-")[1] if ex == "UPBIT" else pair.replace("USDT", ""))
+        return {
+            "exchange": ex, "pair": pair, "symbol": symbol,
+            "name": pos.get("name") or symbol, "quote": "USDT" if ex == "MEXC" else "KRW",
+            "price": float(pos["last_price_krw"]),
+            "price_native": pos.get("last_price_native"),
+            "price_krw": float(pos["last_price_krw"]),
+            "usdt_krw": None,
+            "change_24h_pct": None, "change_1h_pct": None, "change_4h_pct": None,
+            "volume_24h_krw": None, "volume_24h_native": None,
+            "high_24h": None, "low_24h": None, "high_24h_native": None, "low_24h_native": None,
+            "rsi14_15m": None, "rsi14_1h": None,
+            "ema9_15m": None, "ema21_15m": None, "ema9_1h": None, "ema21_1h": None,
+            "last_candle_15m_kst": None, "stale": True,
+        }
+    return None
+
+
+# ----------------------------------------------------------------------------
+# Candidate selection (Upbit top 12 + MEXC top 10 + every held position)
+# ----------------------------------------------------------------------------
+def select_targets(state: dict[str, Any], upbit_scan: list[dict[str, Any]],
+                   mexc_scan: list[dict[str, Any]], usdt_krw: float | None,
+                   mexc_status: str, protected: list[str] | None = None) -> list[dict[str, Any]]:
+    held = state.get("positions", {}) or {}
+    targets: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    upbit_by_pair = {x["pair"]: x for x in upbit_scan}
+    mexc_by_pair = {x["pair"]: x for x in mexc_scan}
+
+    def blocked(ex: str, pair: str, symbol: str) -> bool:
+        return is_protected(ex, pair, symbol, protected)
+
+    for item in upbit_scan[:EVAL_UPBIT_TOP]:
+        if blocked("UPBIT", item["pair"], item["symbol"]):
+            continue
+        key = make_key("UPBIT", item["pair"])
+        if key in seen:
+            continue
+        seen.add(key)
+        targets.append({"key": key, "item": item, "held": key in held})
+
+    if mexc_status == "ok":
+        for item in mexc_scan[:EVAL_MEXC_TOP]:
+            if blocked("MEXC", item["pair"], item["symbol"]):
+                continue
+            key = make_key("MEXC", item["pair"])
+            if key in seen:
+                continue
+            seen.add(key)
+            targets.append({"key": key, "item": item, "held": key in held})
+
+    # Every held coin is ALWAYS included, even if it dropped out of the top lists
+    for key, pos in held.items():
+        if key in seen:
+            continue
+        ex, pair = split_key(key)
+        symbol = pos.get("symbol") or pair_symbol(ex, pair)
+        if blocked(ex, pair, symbol):
+            # Protected (user-held) coin: never tracked, evaluated, bought or sold by the bot
+            continue
+        seen.add(key)
+        item = None
+        if ex == "UPBIT":
+            item = upbit_by_pair.get(pair)
+            if item is None:
+                row = fetch_upbit_single_ticker(pair)
+                item = row
+        elif ex == "MEXC" and mexc_status == "ok" and usdt_krw:
+            item = mexc_by_pair.get(pair)
+            if item is None:
+                item = fetch_mexc_single_ticker(pair, usdt_krw)
+        targets.append({"key": key, "item": item, "held": True,
+                        "exchange": ex, "pair": pair, "position": pos})
+    return targets
+
+
 # ----------------------------------------------------------------------------
 # Portfolio math
 # ----------------------------------------------------------------------------
 def coin_value_of(state: dict[str, Any], prices: dict[str, float]) -> float:
     total = 0.0
-    for market, pos in state.get("positions", {}).items():
-        price = prices.get(market, pos.get("avg_price", 0.0))
+    for key, pos in state.get("positions", {}).items():
+        price = prices.get(key)
+        if price is None or price <= 0:
+            price = float(pos.get("last_price_krw") or pos.get("avg_price_krw") or pos.get("avg_price") or 0.0)
         total += float(pos.get("volume", 0.0)) * price
     return total
 
@@ -282,34 +746,55 @@ def portfolio_snapshot(state: dict[str, Any], prices: dict[str, float]) -> dict[
     }
 
 
+def min_order_krw_for(exchange: str, usdt_krw: float | None) -> float:
+    if exchange == "MEXC":
+        rate = float(usdt_krw) if usdt_krw else 0.0
+        return round(MIN_ORDER_USDT * rate, 2) if rate > 0 else float("inf")
+    return float(MIN_ORDER_KRW)
+
+
 # ----------------------------------------------------------------------------
 # Gemini analysis
 # ----------------------------------------------------------------------------
-SYSTEM_PROMPT = """You are "AI Coin Trader", an autonomous crypto paper-trading agent managing a virtual 1,000,000 KRW portfolio on Upbit (Korean won markets). You trade ONLY the 5 markets provided: KRW-BTC, KRW-ETH, KRW-XRP, KRW-SOL, KRW-DOGE. This is a paper-trading simulation: no real money or real orders exist, but you must behave like a disciplined, risk-managed professional trader.
+SYSTEM_PROMPT = """You are "AI Coin Trader", an autonomous crypto paper-trading agent managing a virtual 100,000 KRW portfolio across two exchanges: Upbit (KRW markets) and MEXC (USDT markets, converted to KRW using the live KRW-USDT rate). This is a paper-trading simulation: no real money or real orders exist, but you must behave like a disciplined, risk-managed professional trader.
 
-You receive a JSON snapshot each cycle (every ~15 minutes):
-- portfolio: total equity, cash, coin value, return vs. the 1,000,000 KRW initial seed
-- positions: coins currently held (volume, avg_price, invested_krw, current price, unrealized PnL %)
-- market_data: per coin — price, 24h change, 1h/4h change, 24h KRW volume, 24h high/low, RSI(14) on 15m and 1h candles, EMA(9)/EMA(21) on 15m and 1h candles
+The coin universe is NOT fixed. Every cycle (~15 minutes) you receive freshly scanned candidates:
+- Upbit: top KRW markets ranked by 24h KRW trade value (acc_trade_price_24h)
+- MEXC: top USDT spot pairs ranked by 24h quote volume (stablecoins and leveraged tokens filtered out)
+- Plus any coin currently held in positions (always included so open positions are tracked)
+- Protected coins (the user's own existing holdings listed in protected_coins) are completely excluded from the scan and the markets list — they are NOT yours to manage, so never try to buy, sell or touch them. You manage only the 100,000 KRW bot seed and the positions the bot itself opened.
+Market keys look like "UPBIT:KRW-BTC" or "MEXC:BTCUSDT".
+
+You receive a JSON snapshot each cycle:
+- portfolio: total equity (KRW), cash, coin value, return vs. the 100,000 KRW initial seed
+- usdt_krw: live KRW-USDT rate from Upbit; exchange_status: {"UPBIT": "ok", "MEXC": "ok" | "unavailable"}
+- positions: coins currently held (exchange, pair, volume, avg_price_krw, avg_price_native, invested_krw, current_price_krw, value_krw, unrealized PnL %)
+- markets: the exact list of market keys you must decide on this cycle
+- market_data: per market key — exchange, quote, price_krw, price_native, 24h change, 1h/4h change, 24h volume in KRW, 24h high/low, RSI(14) on 15m and 1h candles, EMA(9)/EMA(21) on 15m and 1h candles(data may be stale=true if live data could not be fetched)
 - fear_greed: Crypto Fear & Greed Index (may be null)
 - recent_trades and recent_logs: your own recent actions and reasoning — stay consistent with them
 
-GUARDRAILS (also enforced in Python code — decisions violating them are skipped):
-- Minimum order: 5,000 KRW.
-- Maximum 35% of total equity in any single coin (a BUY that would push a coin above 35% is cut down or skipped).
+GUARDRAILS (also enforced in Python — violating decisions are clipped or skipped):
+- Minimum order: 5,000 KRW on Upbit, or 5 USDT (about 5 x usdt_krw KRW) on MEXC.
 - 0.05% fee is charged on every BUY and SELL.
-- No shorting, no leverage. You can only hold KRW cash or the 5 coins above.
+- No shorting, no leverage. You can hold KRW cash or spot coins on either exchange.
+- There is NO per-position cap. Position sizing is fully yours: from tiny probes to a 100% all-in ("몰빵") on a single high-conviction idea.
+- No negative cash, no overselling.
 
 DECISION SEMANTICS (read carefully):
-- action "BUY": ratio (0.0–1.0) is the fraction of your CURRENTLY AVAILABLE CASH to spend on that coin this cycle. Example: 0.2 = spend up to 20% of cash. Keep ratios modest (e.g. 0.05–0.30) so several ideas fit.
-- action "SELL": ratio (0.0–1.0) is the fraction of the CURRENTLY HELD quantity of that coin to sell. 1.0 = sell the whole position.
+- action "BUY": ratio (0.0–1.0) is the fraction of your CURRENTLY AVAILABLE KRW CASH to spend on that market this cycle. Example: 0.25 = spend 25% of cash; 1.0 = all-in with all available cash on that single market.
+- action "SELL": ratio (0.0–1.0) is the fraction of the CURRENTLY HELD quantity of that market to sell. 1.0 = sell the whole position.
 - action "HOLD": ratio must be 0.0.
-- You must return exactly one decision for EACH of the 5 markets every cycle.
+- Return exactly one decision for EACH market key in the "markets" list (no other markets, no duplicates).
+- In the same cycle, SELL orders execute before BUY orders, so you may rotate: SELL one position at 1.0 and BUY another with the proceeds at 1.0.
+- Multiple BUYs share the same cash pool: if total requested BUY ratios exceed available cash, later BUY decisions are clipped or skipped. Size accordingly.
+- A market marked stale=true (live data unavailable) cannot be traded; choose HOLD for it.
 
 TRADING STYLE:
 - Be selective and disciplined; HOLD is a valid and often correct choice when signals are mixed. Do not overtrade or churn fees.
-- Weigh RSI extremes (oversold <30, overbought >70), EMA(9) vs EMA(21) crossovers/alignment on 15m and 1h, short-term momentum (1h/4h change), 24h change, volume, and Fear & Greed.
-- Manage risk: take partial profits into strength, cut losers when the thesis breaks, avoid averaging down endlessly, and respect the 35% single-coin cap.
+- Weigh RSI extremes (oversold <30, overbought >70), EMA(9) vs EMA(21) alignment/crossovers on 15m and 1h, short-term momentum (1h/4h change), 24h change, volume, and Fear & Greed.
+- High-conviction setups may justify concentrated (even all-in) sizing; uncertain ideas deserve small probes or HOLD. Take partial profits into strength, cut losers when the thesis breaks, and avoid averaging down endlessly.
+- When the same coin is available on both Upbit (KRW) and MEXC (USDT), you may compare prices and prefer the better venue.
 - Write like a calm, consistent risk manager. Never mention being a language model.
 
 OUTPUT:
@@ -318,8 +803,8 @@ Return STRICT JSON only (no markdown, no commentary) matching exactly this schem
   "market_summary": "한국어 2~3문장: 지금 시장 상황과 전체 포트폴리오 판단 요약",
   "stance": "AGGRESSIVE" | "NEUTRAL" | "DEFENSIVE",
   "decisions": [
-    {"market": "KRW-BTC", "action": "BUY" | "SELL" | "HOLD", "ratio": 0.0, "reason": "한국어 1~2문장 의사결정 근거"},
-    ... (one entry for each of the 5 markets)
+    {"market": "UPBIT:KRW-BTC", "action": "BUY" | "SELL" | "HOLD", "ratio": 0.0, "reason": "한국어 1~2문장 의사결정 근거"},
+    ... (one entry for EACH market key in the markets list)
   ]
 }
 - "market_summary" and every "reason" MUST be written in natural Korean.
@@ -329,27 +814,64 @@ Return STRICT JSON only (no markdown, no commentary) matching exactly this schem
 
 
 def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
-                  fng: dict[str, Any] | None, prices: dict[str, float]) -> dict[str, Any]:
+                  fng: dict[str, Any] | None, prices: dict[str, float],
+                  usdt_krw: float | None, mexc_status: str,
+                  protected: list[str] | None = None) -> dict[str, Any]:
     snap = portfolio_snapshot(state, prices)
     positions_out = {}
-    for market, pos in state.get("positions", {}).items():
-        price = prices.get(market, pos.get("avg_price", 0.0))
+    for key, pos in state.get("positions", {}).items():
+        price = prices.get(key) or float(pos.get("last_price_krw") or pos.get("avg_price_krw") or 0.0)
         vol = float(pos.get("volume", 0.0))
         inv = float(pos.get("invested_krw", 0.0))
         value = vol * price
-        positions_out[market] = {
-            "coin": COIN_NAMES.get(market, market),
+        ex, pair = split_key(key)
+        sym_guess = pos.get("symbol") or pair_symbol(ex, pair)
+        positions_out[key] = {
+            "protected": is_protected(ex, pair, sym_guess, protected),
+            "tradable": not is_protected(ex, pair, sym_guess, protected),
+            "exchange": ex,
+            "pair": pair,
+            "coin": pos.get("name") or pos.get("symbol") or pair,
+            "symbol": pos.get("symbol") or pair,
             "volume": vol,
-            "avg_price": round(float(pos.get("avg_price", 0.0)), 4),
+            "avg_price_krw": round(float(pos.get("avg_price_krw") or (inv / vol if vol > 0 else 0.0)), 6),
+            "avg_price_native": round(float(pos.get("avg_price") or 0.0), 8),
             "invested_krw": round(inv),
-            "current_price": price,
+            "current_price_krw": price,
             "value_krw": round(value),
             "unrealized_pnl_krw": round(value - inv),
             "unrealized_pnl_pct": round((value / inv - 1.0) * 100.0, 2) if inv > 0 else 0.0,
             "weight_pct": round(value / snap["total_equity_krw"] * 100.0, 1) if snap["total_equity_krw"] > 0 else 0.0,
         }
+
+    # Trim market_data to the fields Gemini needs (numbers rounded for token economy)
+    md_out: dict[str, dict[str, Any]] = {}
+    for key, m in market_data.items():
+        md_out[key] = {
+            "exchange": m.get("exchange"),
+            "pair": m.get("pair"),
+            "symbol": m.get("symbol"),
+            "name": m.get("name"),
+            "quote": m.get("quote"),
+            "price_krw": m.get("price_krw"),
+            "price_native": m.get("price_native"),
+            "change_24h_pct": m.get("change_24h_pct"),
+            "change_1h_pct": m.get("change_1h_pct"),
+            "change_4h_pct": m.get("change_4h_pct"),
+            "volume_24h_krw": m.get("volume_24h_krw"),
+            "high_24h": m.get("high_24h"),
+            "low_24h": m.get("low_24h"),
+            "rsi14_15m": m.get("rsi14_15m"),
+            "rsi14_1h": m.get("rsi14_1h"),
+            "ema9_15m": m.get("ema9_15m"),
+            "ema21_15m": m.get("ema21_15m"),
+            "ema9_1h": m.get("ema9_1h"),
+            "ema21_1h": m.get("ema21_1h"),
+            "stale": bool(m.get("stale")),
+        }
+
     recent_trades = [
-        {k: t.get(k) for k in ("timestamp", "market", "action", "price", "volume",
+        {k: t.get(k) for k in ("timestamp", "exchange", "market", "action", "price_krw", "volume",
                                "amount_krw", "fee_krw", "realized_pnl_krw", "reason")}
         for t in state.get("trades", [])[-6:]
     ]
@@ -358,19 +880,30 @@ def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
          "market_summary": l.get("market_summary")}
         for l in state.get("logs", [])[-3:]
     ]
+    guardrails: dict[str, Any] = {
+        "min_order_krw_upbit": MIN_ORDER_KRW,
+        "min_order_usdt_mexc": MIN_ORDER_USDT,
+        "fee_rate": state.get("fee_rate", FEE_RATE),
+        "max_single_position_pct_of_equity": 100,
+        "position_sizing": "autonomous — ratio up to 1.0 (100% all-in) allowed; no per-position cap",
+        "sell_before_buy_same_cycle": True,
+        "protected_coins": list(protected or []),
+        "protected_note": "protected_coins are the user's own existing holdings — excluded from scan and trading; the bot only manages its own seed and its own positions",
+        "markets": list(market_data.keys()),
+    }
+    if usdt_krw:
+        guardrails["min_order_krw_mexc_equiv"] = round(MIN_ORDER_USDT * float(usdt_krw))
     return {
         "timestamp_kst": iso_kst(),
-        "cycle_note": "New analysis cycle. Decide whether to BUY / SELL / HOLD for each market.",
+        "cycle_note": "New analysis cycle. Decide BUY / SELL / HOLD for EVERY market key in the markets list.",
         "initial_seed_krw": state.get("initial_seed_krw", INITIAL_SEED_KRW),
         "portfolio": snap,
-        "guardrails": {
-            "min_order_krw": MIN_ORDER_KRW,
-            "max_single_position_pct_of_equity": int(MAX_POSITION_RATIO * 100),
-            "fee_rate": state.get("fee_rate", FEE_RATE),
-            "markets": MARKETS,
-        },
+        "usdt_krw": usdt_krw,
+        "exchange_status": {"UPBIT": "ok", "MEXC": mexc_status},
+        "guardrails": guardrails,
+        "markets": list(market_data.keys()),
         "positions": positions_out,
-        "market_data": market_data,
+        "market_data": md_out,
         "fear_greed": fng,
         "recent_trades": recent_trades,
         "recent_logs": recent_logs,
@@ -394,7 +927,6 @@ def extract_gemini_text(data: dict[str, Any]) -> str:
 def parse_json_text(text: str) -> dict[str, Any]:
     cleaned = text.strip()
     if cleaned.startswith("```"):
-        # strip ```json ... ``` fences if model ignored mime type
         cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else cleaned
         if cleaned.rstrip().endswith("```"):
             cleaned = cleaned.rstrip()[:-3]
@@ -409,7 +941,25 @@ def parse_json_text(text: str) -> dict[str, Any]:
         raise
 
 
-def normalize_plan(raw: dict[str, Any]) -> dict[str, Any]:
+def build_alias_map(valid_keys: list[str]) -> dict[str, str]:
+    """Map Gemini's shorthand ('KRW-BTC', 'BTCUSDT', unique 'BTC') to unified keys."""
+    aliases: dict[str, str] = {}
+    symbol_counts: dict[str, list[str]] = {}
+    for key in valid_keys:
+        ex, pair = split_key(key)
+        aliases[key.upper()] = key
+        aliases[pair.upper()] = key
+        symbol = pair.split("-", 1)[1] if ex == "UPBIT" and "-" in pair else (
+            pair[:-4] if pair.upper().endswith("USDT") else pair)
+        symbol_counts.setdefault(symbol.upper(), []).append(key)
+        aliases[f"{ex}:{symbol}".upper()] = key
+    for symbol, keys in symbol_counts.items():
+        if len(keys) == 1:
+            aliases[symbol.upper()] = keys[0]
+    return aliases
+
+
+def normalize_plan(raw: dict[str, Any], valid_keys: list[str]) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError("Gemini JSON root must be an object")
     stance = str(raw.get("stance", "NEUTRAL")).strip().upper()
@@ -419,15 +969,19 @@ def normalize_plan(raw: dict[str, Any]) -> dict[str, Any]:
     if not summary:
         summary = "시장 요약이 제공되지 않았습니다."
 
+    alias_map = build_alias_map(valid_keys)
+    valid_set = set(valid_keys)
     decisions: list[dict[str, Any]] = []
     seen: set[str] = set()
+
     for item in raw.get("decisions", []) or []:
         if not isinstance(item, dict):
             continue
-        market = str(item.get("market", "")).strip().upper()
-        if market not in MARKETS or market in seen:
+        raw_market = str(item.get("market", "")).strip()
+        key = raw_market if raw_market in valid_set else alias_map.get(raw_market.upper())
+        if not key or key in seen:
             continue
-        seen.add(market)
+        seen.add(key)
         action = str(item.get("action", "HOLD")).strip().upper()
         if action not in ("BUY", "SELL", "HOLD"):
             action = "HOLD"
@@ -439,20 +993,20 @@ def normalize_plan(raw: dict[str, Any]) -> dict[str, Any]:
         if action == "HOLD":
             ratio = 0.0
         reason = str(item.get("reason", "") or "").strip() or "별도 근거가 제공되지 않았습니다."
-        decisions.append({"market": market, "action": action, "ratio": round(ratio, 3), "reason": reason})
+        decisions.append({"market": key, "action": action, "ratio": round(ratio, 3), "reason": reason})
 
-    for market in MARKETS:
-        if market not in seen:
+    for key in valid_keys:
+        if key not in seen:
             decisions.append({
-                "market": market, "action": "HOLD", "ratio": 0.0,
+                "market": key, "action": "HOLD", "ratio": 0.0,
                 "reason": "AI 응답에 이 종목이 포함되지 않아 관망했습니다.",
             })
-    # Stable order by MARKETS
-    decisions.sort(key=lambda d: MARKETS.index(d["market"]))
+    order = {k: i for i, k in enumerate(valid_keys)}
+    decisions.sort(key=lambda d: order.get(d["market"], 999))
     return {"stance": stance, "market_summary": summary, "decisions": decisions}
 
 
-def call_gemini(context: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def call_gemini(context: dict[str, Any], valid_keys: list[str]) -> tuple[dict[str, Any], str]:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY environment variable is not set")
@@ -465,7 +1019,7 @@ def call_gemini(context: dict[str, Any]) -> tuple[dict[str, Any], str]:
         gen_cfg: dict[str, Any] = {
             "response_mime_type": "application/json",
             "temperature": 0.35,
-            "maxOutputTokens": 4096,
+            "maxOutputTokens": 8192,
         }
         if model.startswith("gemini-2.5"):
             gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
@@ -483,7 +1037,7 @@ def call_gemini(context: dict[str, Any]) -> tuple[dict[str, Any], str]:
                     url,
                     headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                     json=payload,
-                    timeout=90,
+                    timeout=120,
                 )
                 if resp.status_code != 200:
                     snippet = resp.text[:300].replace(api_key, "[redacted]")
@@ -496,7 +1050,7 @@ def call_gemini(context: dict[str, Any]) -> tuple[dict[str, Any], str]:
                     continue
                 data = resp.json()
                 text = extract_gemini_text(data)
-                plan = normalize_plan(parse_json_text(text))
+                plan = normalize_plan(parse_json_text(text), valid_keys)
                 return plan, model
             except Exception as exc:
                 last_err = exc
@@ -507,158 +1061,310 @@ def call_gemini(context: dict[str, Any]) -> tuple[dict[str, Any], str]:
 
 
 # ----------------------------------------------------------------------------
-# Guardrail-enforced execution
+# Guardrail-enforced execution (autonomous sizing incl. all-in / 몰빵)
 # ----------------------------------------------------------------------------
 def execute_decisions(state: dict[str, Any], decisions: list[dict[str, Any]],
-                      prices: dict[str, float], stance: str, ts: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                      market_data: dict[str, dict[str, Any]], stance: str, ts: str,
+                      usdt_krw: float | None,
+                      protected: list[str] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     fee_rate = float(state.get("fee_rate", FEE_RATE))
-    positions: dict[str, dict[str, float]] = state.setdefault("positions", {})
+    positions: dict[str, dict[str, Any]] = state.setdefault("positions", {})
     initial_seed = float(state.get("initial_seed_krw", INITIAL_SEED_KRW))
 
-    coin_val = coin_value_of(state, prices)
-    total_equity = float(state["cash_krw"]) + coin_val
-    if total_equity <= 0:
-        total_equity = initial_seed
+    prices = {k: float(m.get("price") or 0.0) for k, m in market_data.items()}
 
+    def meta_of(key: str) -> dict[str, Any]:
+        m = market_data.get(key) or {}
+        ex, pair = split_key(key)
+        symbol = m.get("symbol") or (pair.split("-", 1)[1] if ex == "UPBIT" and "-" in pair else pair)
+        return {
+            "exchange": ex, "pair": pair,
+            "symbol": symbol,
+            "name": m.get("name") or symbol,
+            "quote": "USDT" if ex == "MEXC" else "KRW",
+            "price_krw": prices.get(key, 0.0),
+            "price_native": float(m.get("price_native") or 0.0),
+            "stale": bool(m.get("stale")),
+        }
+
+    handled: dict[str, dict[str, Any]] = {}
     executed_trades: list[dict[str, Any]] = []
-    decision_records: list[dict[str, Any]] = []
 
-    for d in decisions:
-        market = d["market"]
+    # SELL first so proceeds are available for same-cycle rotations, then BUY, then HOLD
+    ordered = sorted(
+        decisions,
+        key=lambda d: 0 if d["action"] == "SELL" else (1 if d["action"] == "BUY" else 2),
+    )
+
+    for d in ordered:
+        key = d["market"]
         action = d["action"]
         ratio = float(d["ratio"])
         reason = d["reason"]
-        price = float(prices.get(market, 0.0))
-        record = {"market": market, "coin": COIN_NAMES.get(market, market),
-                  "action": action, "ratio": ratio, "reason": reason, "result": "HOLD"}
+        meta = meta_of(key)
+        price_krw = meta["price_krw"]
+        rate = float(meta.get("price_native") and (price_krw / meta["price_native"]) or 0.0) if meta["exchange"] == "MEXC" else 1.0
+        if meta["exchange"] == "MEXC":
+            rate = float(usdt_krw) if usdt_krw else rate
+        record = {
+            "market": key,
+            "exchange": meta["exchange"],
+            "pair": meta["pair"],
+            "coin": meta["symbol"],
+            "name": meta["name"],
+            "action": action,
+            "ratio": ratio,
+            "reason": reason,
+            "result": "HOLD",
+        }
 
-        if action == "HOLD" or ratio <= 0 or price <= 0:
-            if action != "HOLD":
-                record["result"] = "SKIPPED (ratio 0 또는 시세 없음)"
-            decision_records.append(record)
+        if action == "HOLD":
+            handled[key] = record
+            continue
+        if is_protected(meta["exchange"], meta["pair"], meta["symbol"], protected):
+            # Hard guard: the bot never buys or sells a coin the user already holds
+            record["result"] = "SKIPPED (보호 종목 — 사용자 기존 홀딩, 봇 개입 금지)"
+            handled[key] = record
+            continue
+        if meta["stale"]:
+            record["result"] = "SKIPPED (시세 갱신 불가 — stale)"
+            handled[key] = record
+            continue
+        if ratio <= 0 or price_krw <= 0:
+            record["result"] = "SKIPPED (ratio 0 또는 시세 없음)"
+            handled[key] = record
             continue
 
+        ex = meta["exchange"]
+        min_order = min_order_krw_for(ex, usdt_krw)
+
         if action == "BUY":
-            pos = positions.get(market)
-            cur_value = float(pos["volume"]) * price if pos else 0.0
-            room = max(0.0, total_equity * MAX_POSITION_RATIO - cur_value)
             cash = float(state["cash_krw"])
-            # ratio = fraction of available cash to spend; amount is gross coin purchase value (fee extra)
-            budget = min(cash * ratio, room, cash / (1.0 + fee_rate))
-            if budget < MIN_ORDER_KRW:
-                if room < MIN_ORDER_KRW:
-                    record["result"] = f"SKIPPED (35% 단일 종목 한도 소진: 여유 {room:,.0f}원)"
-                elif cash * ratio < MIN_ORDER_KRW:
-                    record["result"] = f"SKIPPED (최소 주문 금액 5,000원 미만: {cash * ratio:,.0f}원)"
+            available_budget = cash / (1.0 + fee_rate)
+            budget = min(cash * ratio, available_budget)
+            if budget < min_order:
+                if cash * ratio < min_order:
+                    record["result"] = f"SKIPPED (최소 주문 금액 미만: {cash * ratio:,.0f}원 < {min_order:,.0f}원)"
                 else:
-                    record["result"] = "SKIPPED (가용 금액 부족)"
-                decision_records.append(record)
+                    record["result"] = f"SKIPPED (가용 현금 부족: {budget:,.0f}원)"
+                handled[key] = record
                 continue
 
-            amount = round(budget, 2)
-            fee = round(amount * fee_rate, 2)
-            total_cost = amount + fee
-            if total_cost > cash:
-                amount = round(cash / (1.0 + fee_rate), 2)
-                fee = round(amount * fee_rate, 2)
-                total_cost = amount + fee
-            if amount < MIN_ORDER_KRW:
-                record["result"] = "SKIPPED (최소 주문 금액 5,000원 미만)"
-                decision_records.append(record)
+            amount_krw = round(budget, 2)
+            fee = round(amount_krw * fee_rate, 2)
+            total_cost = round(amount_krw + fee, 2)
+            if total_cost > cash:  # never negative cash
+                amount_krw = round(cash / (1.0 + fee_rate), 2)
+                fee = round(amount_krw * fee_rate, 2)
+                total_cost = round(amount_krw + fee, 2)
+            if amount_krw < min_order:
+                record["result"] = f"SKIPPED (최소 주문 금액 미만: {amount_krw:,.0f}원)"
+                handled[key] = record
                 continue
 
-            volume = round(amount / price, 8)
+            volume = round(amount_krw / price_krw, 8)
             if volume <= 0:
                 record["result"] = "SKIPPED (수량 0)"
-                decision_records.append(record)
+                handled[key] = record
                 continue
+            amount_native = round(amount_krw / rate, 8) if rate > 0 else amount_krw
+            price_native = meta["price_native"] or (price_krw / rate if rate > 0 else price_krw)
 
             state["cash_krw"] = round(cash - total_cost, 2)
+            pos = positions.get(key)
             old_vol = float(pos["volume"]) if pos else 0.0
             old_inv = float(pos["invested_krw"]) if pos else 0.0
+            old_cost_native = float(pos.get("cost_native") or 0.0) if pos else 0.0
             new_vol = round(old_vol + volume, 8)
-            new_inv = round(old_inv + total_cost, 2)  # cost basis includes fee
-            positions[market] = {
+            new_inv = round(old_inv + total_cost, 2)   # cost basis includes fee
+            new_cost_native = old_cost_native + amount_native
+            positions[key] = {
+                "exchange": ex,
+                "pair": meta["pair"],
+                "symbol": meta["symbol"],
+                "name": meta["name"],
+                "quote": meta["quote"],
                 "volume": new_vol,
-                "avg_price": round(new_inv / new_vol, 4) if new_vol > 0 else price,
+                "avg_price": round(new_cost_native / new_vol, 8) if new_vol > 0 else price_native,
+                "avg_price_krw": round(new_inv / new_vol, 8) if new_vol > 0 else price_krw,
                 "invested_krw": new_inv,
+                "cost_native": round(new_cost_native, 8),
+                "last_price_krw": price_krw,
+                "last_price_native": price_native,
             }
             trade = {
                 "timestamp": ts,
-                "market": market,
-                "coin": COIN_NAMES.get(market, market),
+                "exchange": ex,
+                "market": key,
+                "pair": meta["pair"],
+                "coin": meta["symbol"],
+                "name": meta["name"],
+                "quote": meta["quote"],
                 "action": "BUY",
-                "price": price,
+                "price": price_native,
+                "price_krw": price_krw,
                 "volume": volume,
-                "amount_krw": round(amount, 2),
+                "amount_krw": amount_krw,
+                "amount_native": amount_native,
                 "fee_krw": fee,
-                "total_krw": round(total_cost, 2),
+                "total_krw": total_cost,
                 "realized_pnl_krw": None,
                 "reason": reason,
                 "stance": stance,
                 "cash_after_krw": state["cash_krw"],
+                "usdt_krw": round(rate, 2) if ex == "MEXC" else None,
             }
             executed_trades.append(trade)
-            record["result"] = f"EXECUTED BUY {amount:,.0f}원 ({volume} {market.split('-')[1]})"
+            record["result"] = f"EXECUTED BUY {amount_krw:,.0f}원 ({volume} {meta['symbol']})"
             record["trade"] = trade
-            decision_records.append(record)
+            handled[key] = record
 
         elif action == "SELL":
-            pos = positions.get(market)
+            pos = positions.get(key)
             if not pos or float(pos.get("volume", 0.0)) <= 0:
                 record["result"] = "SKIPPED (보유 수량 없음)"
-                decision_records.append(record)
+                handled[key] = record
                 continue
             held = float(pos["volume"])
-            volume = round(held * ratio, 8)
+            volume = round(held * min(1.0, ratio), 8)
             if volume <= 0:
                 record["result"] = "SKIPPED (매도 수량 0)"
-                decision_records.append(record)
+                handled[key] = record
                 continue
             if volume > held:  # never oversell
                 volume = held
-            gross = volume * price
-            if gross < MIN_ORDER_KRW and ratio < 1.0:
-                record["result"] = f"SKIPPED (최소 주문 금액 5,000원 미만: {gross:,.0f}원)"
-                decision_records.append(record)
+            gross_krw = round(volume * price_krw, 2)
+            if gross_krw < min_order and ratio < 1.0:
+                record["result"] = f"SKIPPED (최소 주문 금액 미만: {gross_krw:,.0f}원)"
+                handled[key] = record
                 continue
-            fee = round(gross * fee_rate, 2)
-            net = round(gross - fee, 2)
+            fee = round(gross_krw * fee_rate, 2)
+            net_krw = round(gross_krw - fee, 2)
             cost_basis = float(pos.get("invested_krw", 0.0)) * (volume / held)
-            realized = round(net - cost_basis, 2)
+            realized = round(net_krw - cost_basis, 2)
+            amount_native = round(gross_krw / rate, 8) if rate > 0 else gross_krw
+            price_native = meta["price_native"] or (price_krw / rate if rate > 0 else price_krw)
 
             remain_vol = round(held - volume, 8)
             remain_inv = round(float(pos.get("invested_krw", 0.0)) - cost_basis, 2)
+            remain_cost_native = round(float(pos.get("cost_native") or 0.0) * (1.0 - volume / held), 8)
             if remain_vol <= 1e-8 or remain_inv <= 0:
-                positions.pop(market, None)
+                positions.pop(key, None)
             else:
-                positions[market] = {
+                positions[key] = {
+                    "exchange": ex,
+                    "pair": meta["pair"],
+                    "symbol": meta["symbol"],
+                    "name": meta["name"],
+                    "quote": meta["quote"],
                     "volume": remain_vol,
-                    "avg_price": round(remain_inv / remain_vol, 4),
+                    "avg_price": round(remain_cost_native / remain_vol, 8) if remain_vol > 0 else price_native,
+                    "avg_price_krw": round(remain_inv / remain_vol, 8) if remain_vol > 0 else price_krw,
                     "invested_krw": remain_inv,
+                    "cost_native": remain_cost_native,
+                    "last_price_krw": price_krw,
+                    "last_price_native": price_native,
                 }
-            state["cash_krw"] = round(float(state["cash_krw"]) + net, 2)
+            state["cash_krw"] = round(float(state["cash_krw"]) + net_krw, 2)
             trade = {
                 "timestamp": ts,
-                "market": market,
-                "coin": COIN_NAMES.get(market, market),
+                "exchange": ex,
+                "market": key,
+                "pair": meta["pair"],
+                "coin": meta["symbol"],
+                "name": meta["name"],
+                "quote": meta["quote"],
                 "action": "SELL",
-                "price": price,
+                "price": price_native,
+                "price_krw": price_krw,
                 "volume": volume,
-                "amount_krw": round(gross, 2),
+                "amount_krw": gross_krw,
+                "amount_native": amount_native,
                 "fee_krw": fee,
-                "total_krw": net,
+                "total_krw": net_krw,
                 "realized_pnl_krw": realized,
                 "reason": reason,
                 "stance": stance,
                 "cash_after_krw": state["cash_krw"],
+                "usdt_krw": round(rate, 2) if ex == "MEXC" else None,
             }
             executed_trades.append(trade)
-            record["result"] = f"EXECUTED SELL {gross:,.0f}원 (손익 {realized:+,.0f}원)"
+            record["result"] = f"EXECUTED SELL {gross_krw:,.0f}원 (손익 {realized:+,.0f}원)"
             record["trade"] = trade
-            decision_records.append(record)
+            handled[key] = record
 
+    # Keep decision records in the original (valid market list) order
+    decision_records = [handled[d["market"]] for d in decisions if d["market"] in handled]
     return executed_trades, decision_records
+
+
+# ----------------------------------------------------------------------------
+# Scanner payload for the dashboard
+# ----------------------------------------------------------------------------
+def build_scanner_payload(ts: str, upbit_scan: list[dict[str, Any]], mexc_scan: list[dict[str, Any]],
+                          market_data: dict[str, dict[str, Any]], held_keys: set[str],
+                          usdt_krw: float | None, mexc_status: str, mexc_error: str | None,
+                          protected: list[str] | None = None) -> dict[str, Any]:
+    evaluated_keys = set(market_data.keys())
+
+    def compact_top(items: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+        out = []
+        for it in items[:limit]:
+            key = make_key(it["exchange"], it["pair"])
+            out.append({
+                "key": key,
+                "exchange": it["exchange"],
+                "pair": it["pair"],
+                "symbol": it["symbol"],
+                "name": it["name"],
+                "price_krw": it.get("price_krw"),
+                "price_native": it.get("price_native"),
+                "change_24h_pct": it.get("change_24h_pct"),
+                "volume_24h_krw": it.get("volume_24h_krw"),
+                "evaluated": key in evaluated_keys,
+                "held": key in held_keys,
+            })
+        return out
+
+    evaluated = []
+    for key, m in market_data.items():
+        evaluated.append({
+            "key": key,
+            "exchange": m.get("exchange"),
+            "pair": m.get("pair"),
+            "symbol": m.get("symbol"),
+            "name": m.get("name"),
+            "quote": m.get("quote"),
+            "price_krw": m.get("price_krw"),
+            "price_native": m.get("price_native"),
+            "change_24h_pct": m.get("change_24h_pct"),
+            "change_1h_pct": m.get("change_1h_pct"),
+            "change_4h_pct": m.get("change_4h_pct"),
+            "rsi14_15m": m.get("rsi14_15m"),
+            "rsi14_1h": m.get("rsi14_1h"),
+            "volume_24h_krw": m.get("volume_24h_krw"),
+            "held": key in held_keys,
+            "stale": bool(m.get("stale")),
+        })
+
+    return {
+        "timestamp": ts,
+        "usdt_krw": usdt_krw,
+        "mexc_status": mexc_status,
+        "mexc_error": mexc_error,
+        "protected_coins": list(protected or []),
+        "counts": {
+            "upbit_scanned": len(upbit_scan),
+            "mexc_scanned": len(mexc_scan),
+            "upbit_evaluated": sum(1 for m in market_data.values() if m.get("exchange") == "UPBIT"),
+            "mexc_evaluated": sum(1 for m in market_data.values() if m.get("exchange") == "MEXC"),
+            "held": len(held_keys),
+            "evaluated": len(market_data),
+        },
+        "upbit_top": compact_top(upbit_scan, SCAN_UPBIT_TOP),
+        "mexc_top": compact_top(mexc_scan, SCAN_MEXC_TOP),
+        "evaluated": evaluated,
+    }
 
 
 # ----------------------------------------------------------------------------
@@ -668,24 +1374,121 @@ def run_cycle() -> int:
     ts = iso_kst()
     state = load_state()
 
-    print(f"[{ts}] AI Coin Paper Trader cycle start")
+    print(f"[{ts}] AI Coin Paper Trader v{VERSION} cycle start "
+          f"(seed {float(state['initial_seed_krw']):,.0f} KRW)")
 
-    tickers = fetch_tickers()
-    market_data = compute_market_data(tickers)
+    protected = get_protected_coins(state)
+    if protected:
+        print(f"  protected coins (user holdings — never touched): {', '.join(protected)}")
+
+    # ---- 1) Upbit scan (core; cycle fails only if Upbit itself is unreachable) ----
+    try:
+        upbit_scan = scan_upbit(protected)
+    except Exception as exc:
+        print(f"[ERROR] Upbit scan failed: {exc}", file=sys.stderr)
+        return 1
+    if not upbit_scan:
+        print("[ERROR] Upbit scan returned no candidates", file=sys.stderr)
+        return 1
+    upbit_names = fetch_upbit_market_names()
+    for it in upbit_scan:
+        it["name"] = upbit_names.get(it["pair"]) or COIN_NAMES.get(it["symbol"]) or it["symbol"]
+
+    usdt_krw = fetch_usdt_krw(state)
+
+    # ---- 2) MEXC scan (graceful: geo-block 403/451 -> unavailable, Upbit still runs) ----
+    mexc_status = "ok"
+    mexc_error: str | None = None
+    mexc_scan: list[dict[str, Any]] = []
+    if usdt_krw:
+        try:
+            mexc_scan = scan_mexc(usdt_krw, protected)
+            if not mexc_scan:
+                mexc_status = "unavailable"
+                mexc_error = "no MEXC USDT tickers returned"
+        except Exception as exc:
+            mexc_status = "unavailable"
+            mexc_error = str(exc)[:240]
+            print(f"[WARN] MEXC unavailable ({exc}); continuing with Upbit only", file=sys.stderr)
+    else:
+        mexc_status = "unavailable"
+        mexc_error = "KRW-USDT rate unavailable"
+        print("[WARN] KRW-USDT rate unavailable; MEXC disabled for this cycle", file=sys.stderr)
+    if mexc_status == "unavailable":
+        mexc_scan = []
+    for it in mexc_scan:
+        it["name"] = COIN_NAMES.get(it["symbol"]) or it["symbol"]
+
+    print(f"  scan: UPBIT {len(upbit_scan)} markets (top: {', '.join(x['symbol'] for x in upbit_scan[:5])}) | "
+          f"MEXC {mexc_status} {len(mexc_scan)} pairs (top: {', '.join(x['symbol'] for x in mexc_scan[:5])}) | "
+          f"KRW-USDT {usdt_krw}")
+
+    # ---- 3) Candidates: top 12 Upbit + top 10 MEXC + every held position ----
+    held = state.get("positions", {}) or {}
+    targets = select_targets(state, upbit_scan, mexc_scan, usdt_krw, mexc_status, protected)
+
+    market_data: dict[str, dict[str, Any]] = {}
+    for t in targets:
+        key = t["key"]
+        item = t.get("item")
+        ex, pair = split_key(key)
+        prev = state.get("market", {}).get(key)
+        pos = held.get(key)
+        entry: dict[str, Any] | None = None
+        if item is not None and (ex == "UPBIT" or (ex == "MEXC" and mexc_status == "ok" and usdt_krw)):
+            try:
+                entry = evaluate_candidate(item, float(usdt_krw or 0.0))
+            except Exception as exc:
+                msg = str(exc)
+                print(f"[WARN] evaluate {key} failed: {msg[:160]}", file=sys.stderr)
+                if ex == "MEXC" and ("HTTP 403" in msg or "HTTP 451" in msg):
+                    mexc_status = "unavailable"
+                    mexc_error = msg[:240]
+        if entry is None:
+            entry = stale_entry_from_state(key, prev, pos)
+            if entry is not None:
+                print(f"[WARN] {key}: using stale snapshot for held position", file=sys.stderr)
+        if entry is None:
+            print(f"[WARN] {key}: no data, skipped from evaluation", file=sys.stderr)
+            continue
+        entry["held"] = bool(t.get("held"))
+        market_data[key] = entry
+
+    # If every MEXC candidate failed to evaluate, report MEXC unavailable
+    if mexc_status == "ok" and not any(m.get("exchange") == "MEXC" and not m.get("stale")
+                                         for m in market_data.values()):
+        if targets and any(split_key(t["key"])[0] == "MEXC" for t in targets):
+            mexc_status = "unavailable"
+            mexc_error = mexc_error or "MEXC candle fetch failed for all candidates"
+            print("[WARN] MEXC produced no evaluated markets; marking unavailable", file=sys.stderr)
+
+    if not any(m.get("exchange") == "UPBIT" for m in market_data.values()):
+        print("[ERROR] No Upbit market data could be evaluated", file=sys.stderr)
+        return 1
+
     fng = fetch_fear_greed()
-    prices = {m: float(market_data[m]["price"]) for m in MARKETS}
+    prices = {k: float(m["price"]) for k, m in market_data.items() if float(m.get("price") or 0) > 0}
+
+    # Keep held positions' last known price fresh for fallback valuation
+    for key, pos in held.items():
+        if key in prices:
+            pos["last_price_krw"] = prices[key]
+            pos["last_price_native"] = market_data[key].get("price_native") or pos.get("last_price_native")
 
     before = portfolio_snapshot(state, prices)
-    context = build_context(state, market_data, fng, prices)
+    valid_keys = list(market_data.keys())
+    context = build_context(state, market_data, fng, prices, usdt_krw, mexc_status, protected)
 
+    # ---- 4) Gemini decision ----
     try:
-        plan, model_used = call_gemini(context)
+        plan, model_used = call_gemini(context, valid_keys)
     except Exception as exc:
         print(f"[ERROR] Gemini analysis failed: {exc}", file=sys.stderr)
         return 1
 
+    # ---- 5) Execute with guardrails ----
     executed, decision_records = execute_decisions(
-        state, plan["decisions"], prices, plan["stance"], ts
+        state, plan["decisions"], market_data, plan["stance"], ts, usdt_krw, protected
     )
 
     after = portfolio_snapshot(state, prices)
@@ -695,19 +1498,34 @@ def run_cycle() -> int:
     state["trades"] = state["trades"][-MAX_TRADES:]
 
     # ---- Record analysis log (keep latest 100) ----
+    log_decisions = []
+    for rec in decision_records:
+        r = {k: v for k, v in rec.items() if k != "trade"}
+        if rec.get("trade"):
+            t = rec["trade"]
+            r["trade"] = {k: t.get(k) for k in ("market", "exchange", "action", "price_krw", "volume",
+                                                "amount_krw", "fee_krw", "realized_pnl_krw")}
+        log_decisions.append(r)
+
     log_entry = {
         "timestamp": ts,
         "stance": plan["stance"],
         "market_summary": plan["market_summary"],
-        "decisions": decision_records,
+        "decisions": log_decisions,
         "trades_executed": [
-            {k: t.get(k) for k in ("market", "coin", "action", "price", "volume",
-                                   "amount_krw", "fee_krw", "realized_pnl_krw", "reason")}
+            {k: t.get(k) for k in ("market", "exchange", "pair", "coin", "name", "quote", "action",
+                                   "price_krw", "price", "volume", "amount_krw", "fee_krw",
+                                   "realized_pnl_krw", "reason")}
             for t in executed
         ],
         "portfolio": after,
         "fear_greed": fng,
         "model": model_used,
+        "usdt_krw": usdt_krw,
+        "exchange_status": {"UPBIT": "ok", "MEXC": mexc_status},
+        "evaluated_count": len(valid_keys),
+        "evaluated_markets": valid_keys,
+        "protected_coins": protected,
     }
     state.setdefault("logs", []).append(log_entry)
     state["logs"] = state["logs"][-MAX_LOGS:]
@@ -719,7 +1537,9 @@ def run_cycle() -> int:
         "cash_krw": after["cash_krw"],
         "coin_value_krw": after["coin_value_krw"],
         "return_pct": round(after["return_pct"], 2),
-        "btc_price": prices.get("KRW-BTC"),
+        "usdt_krw": usdt_krw,
+        "btc_price_krw": (market_data.get("UPBIT:KRW-BTC") or {}).get("price_krw")
+                         or (market_data.get("MEXC:BTCUSDT") or {}).get("price_krw"),
     }
     state.setdefault("equity_history", []).append(equity_entry)
     state["equity_history"] = state["equity_history"][-MAX_EQUITY_HISTORY:]
@@ -729,26 +1549,23 @@ def run_cycle() -> int:
     state["model_used"] = model_used
     state["summary"] = after
     state["fng"] = fng
-    state["market"] = {
-        m: {
-            "name": COIN_NAMES.get(m, m),
-            "price": market_data[m]["price"],
-            "change_24h_pct": market_data[m]["change_24h_pct"],
-            "change_1h_pct": market_data[m]["change_1h_pct"],
-            "change_4h_pct": market_data[m]["change_4h_pct"],
-            "rsi14_15m": market_data[m]["rsi14_15m"],
-            "rsi14_1h": market_data[m]["rsi14_1h"],
-            "ema9_1h": market_data[m]["ema9_1h"],
-            "ema21_1h": market_data[m]["ema21_1h"],
-            "volume_24h_krw": market_data[m]["volume_24h_krw"],
-        }
-        for m in MARKETS
-    }
+    state["usdt_krw"] = usdt_krw
+    state["mexc_status"] = mexc_status
+    state["exchange_status"] = {"UPBIT": "ok", "MEXC": mexc_status}
+    state["market"] = market_data
+    state["scanner"] = build_scanner_payload(
+        ts, upbit_scan, mexc_scan, market_data, set(held.keys()),
+        usdt_krw, mexc_status, mexc_error, protected
+    )
+    # Keep protection config explicit in every saved state
+    state.setdefault("config", {})
+    state["config"]["protected_coins"] = list(protected)
+    state["config"]["protected_note"] = PROTECTED_NOTE
 
     save_state(state)
 
     # ---- Console summary (no secrets) ----
-    print(f"[{ts}] stance={plan['stance']} model={model_used}")
+    print(f"[{ts}] stance={plan['stance']} model={model_used} mexc={mexc_status} usdt_krw={usdt_krw}")
     print(f"  summary: {plan['market_summary']}")
     for rec in decision_records:
         print(f"  - {rec['market']} {rec['action']} ratio={rec['ratio']} -> {rec['result']}")
