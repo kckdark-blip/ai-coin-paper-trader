@@ -55,6 +55,7 @@
   .badge-ok { color: #6ee7d0; background: rgba(45,212,191,.1); border-color: rgba(45,212,191,.32); }
   .badge-warn { color: #fbd38d; background: rgba(245,196,81,.12); border-color: rgba(245,196,81,.35); }
   .badge-shield { color: #c4b5fd; background: rgba(139,92,246,.13); border-color: rgba(139,92,246,.35); }
+  .badge-spot { color: #93c5fd; background: rgba(59,130,246,.14); border-color: rgba(96,165,250,.42); }
   @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(34,197,94,.55); } 70% { box-shadow: 0 0 0 7px rgba(34,197,94,0); } 100% { box-shadow: 0 0 0 0 rgba(34,197,94,0); } }
   .btn {
     margin-left: auto; appearance: none; background: var(--card2); color: var(--text);
@@ -238,6 +239,7 @@
       <button id="refreshBtn" class="btn" type="button">↻ 새로고침</button>
     </div>
     <div class="status-row">
+      <span id="spotBadge" class="badge badge-spot">💎 현물 전용 (마진·선물 X)</span>
       <span id="fxBadge" class="badge badge-muted">KRW-USDT —</span>
       <span id="mexcBadge" class="badge badge-muted">MEXC —</span>
       <span id="protBadge" class="badge badge-muted">🛡 보호 종목 —</span>
@@ -247,6 +249,7 @@
   <div class="disclaimer">
     ⚠️ <b>가상 모의투자 시뮬레이션</b>입니다. 실제 주문·결제가 아니며 초기 가상 시드는 <b>100,000 KRW (10만 원)</b>입니다.
     Upbit(KRW)·MEXC(USDT) 공개 시세를 사용하며 투자 조언이 아닙니다.
+    💎 <b>현물 전용</b>: 100% 현물(Spot) 매매만 수행하며 <b>마진·선물·레버리지·공매도 거래는 절대 금지</b>합니다 (<code>config.spot_only</code>).
     🛡 태영님이 <b>기존에 홀딩 중인 코인</b>(<code>config.protected_coins</code>)은 봇이 스캔·매수·매도 어디에도 개입하지 않습니다.
   </div>
   <div id="errorBox" class="error-box"></div>
@@ -395,7 +398,7 @@
   <footer>
     AI 코인 모의매매 봇 v2 · GitHub Actions 15분 주기 자동 실행 · Upbit (KRW) + MEXC (USDT)<br>
     <a href="https://github.com/kckdark-blip/ai-coin-paper-trader" target="_blank" rel="noopener">github.com/kckdark-blip/ai-coin-paper-trader</a><br>
-    가상 시드 100,000 KRW · 실제 주문 없음 · 투자 조언 아님 · 사용자 기존 홀딩 종목 보호
+    가상 시드 100,000 KRW · 실제 주문 없음 · 투자 조언 아님 · 💎 현물 전용 (마진·선물·레버리지·공매도 금지) · 사용자 기존 홀딩 종목 보호
   </footer>
 </div>
 
@@ -599,6 +602,19 @@
     } else {
       protBadge.textContent = "🛡 보호 종목 없음";
       protBadge.className = "badge badge-muted";
+    }
+    // 💎 현물 전용 (마진·선물 금지) 배지 — 서버(bot.py)가 항상 spot_only=true 로 강제
+    var spotBadge = $("spotBadge");
+    var spotOnly = cfg.spot_only !== false && scanner.spot_only !== false;
+    if (spotBadge) {
+      if (spotOnly) {
+        spotBadge.textContent = "💎 현물 전용 (마진·선물 X)";
+        spotBadge.className = "badge badge-spot";
+        spotBadge.title = cfg.spot_only_note || "100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지";
+      } else {
+        spotBadge.textContent = "⚠ 현물 전용 아님";
+        spotBadge.className = "badge badge-warn";
+      }
     }
 
     // Updated & live badge

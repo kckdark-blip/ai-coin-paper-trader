@@ -20,6 +20,9 @@
   coins the user ALREADY holds outside the bot. They are completely excluded from the
   scan, candidate list, AI decisions, BUY and SELL execution — the bot only ever manages
   its own 100,000 KRW seed and the positions the bot itself opened (`positions`).
+- SPOT-ONLY (현물 전용): 100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는
+  절대 금지 (state.json -> config.spot_only = true, always forced).
+  No margin, no futures, no leverage, no shorting.
 - This is a VIRTUAL simulation. No real orders are ever placed.
 """
 
@@ -57,6 +60,12 @@ MIN_ORDER_USDT = 5.0            # Minimum order on MEXC (~5 USDT)
 DEFAULT_PROTECTED_COINS: list[str] = []
 PROTECTED_NOTE = ("사용자가 기존에 홀딩 중인 종목 — 봇은 이 코인들을 스캔·매수·매도·손절 대상에서 "
                   "완전히 제외하며 절대 건드리지 않습니다. 봇은 자기 시드와 자기가 연 포지션만 관리합니다.")
+
+# Spot-only rule (현물 전용) — always enforced, never configurable off.
+SPOT_ONLY_NOTE = "100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지."
+FORBIDDEN_TRADE_ACTIONS = {"SHORT", "LONG", "LEVERAGE", "MARGIN", "FUTURES", "PERP", "SWAP",
+                           "OPEN_SHORT", "OPEN_LONG", "SHORT_SELL"}
+FORBIDDEN_TRADE_FLAGS = {"short", "margin", "futures", "perp", "swap", "isolated", "cross"}
 
 SCAN_UPBIT_TOP = 20             # Scan top 20 KRW markets by 24h trade value
 SCAN_MEXC_TOP = 15              # Scan top 15 USDT pairs by 24h quote volume
@@ -258,6 +267,8 @@ def default_state() -> dict[str, Any]:
         "exchange_status": {},
         "fng": None,
         "config": {
+            "spot_only": True,                                 # 💎 현물 전용 — 마진·선물·레버리지·공매도 절대 금지
+            "spot_only_note": SPOT_ONLY_NOTE,
             "protected_coins": list(DEFAULT_PROTECTED_COINS),  # 사용자 기존 홀딩 — 봇 절대 개입 금지
             "protected_note": PROTECTED_NOTE,
         },
@@ -290,6 +301,9 @@ def load_state() -> dict[str, Any]:
                 coins = list(DEFAULT_PROTECTED_COINS)
             cfg["protected_coins"] = [str(c).strip() for c in coins if str(c).strip()]
             cfg.setdefault("protected_note", PROTECTED_NOTE)
+            # 💎 현물 전용 규칙은 항상 강제 — state.json 에 false 가 적혀 있어도 True 로 덮어쓴다
+            cfg["spot_only"] = True
+            cfg["spot_only_note"] = SPOT_ONLY_NOTE
             return state
         except Exception as exc:
             print(f"[WARN] Could not read state.json ({exc}); starting from initial state.",
@@ -758,6 +772,8 @@ def min_order_krw_for(exchange: str, usdt_krw: float | None) -> float:
 # ----------------------------------------------------------------------------
 SYSTEM_PROMPT = """You are "AI Coin Trader", an autonomous crypto paper-trading agent managing a virtual 100,000 KRW portfolio across two exchanges: Upbit (KRW markets) and MEXC (USDT markets, converted to KRW using the live KRW-USDT rate). This is a paper-trading simulation: no real money or real orders exist, but you must behave like a disciplined, risk-managed professional trader.
 
+STRICT SPOT-ONLY RULE (최우선 규칙 · 절대 예외 없음): 100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지. Every BUY must be fully paid with currently available cash (KRW or USDT) and every SELL is limited to coins you already hold. Never use or suggest margin, futures, perpetual swaps, leverage, inverse/leveraged tokens, or short selling. Any decision that violates this rule is rejected automatically.
+
 The coin universe is NOT fixed. Every cycle (~15 minutes) you receive freshly scanned candidates:
 - Upbit: top KRW markets ranked by 24h KRW trade value (acc_trade_price_24h)
 - MEXC: top USDT spot pairs ranked by 24h quote volume (stablecoins and leveraged tokens filtered out)
@@ -777,7 +793,7 @@ You receive a JSON snapshot each cycle:
 GUARDRAILS (also enforced in Python — violating decisions are clipped or skipped):
 - Minimum order: 5,000 KRW on Upbit, or 5 USDT (about 5 x usdt_krw KRW) on MEXC.
 - 0.05% fee is charged on every BUY and SELL.
-- No shorting, no leverage. You can hold KRW cash or spot coins on either exchange.
+- **100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지.** No margin, no futures, no leverage, no shorting. You can only hold KRW cash or spot coins bought with available cash on either exchange.
 - There is NO per-position cap. Position sizing is fully yours: from tiny probes to a 100% all-in ("몰빵") on a single high-conviction idea.
 - No negative cash, no overselling.
 
@@ -785,6 +801,7 @@ DECISION SEMANTICS (read carefully):
 - action "BUY": ratio (0.0–1.0) is the fraction of your CURRENTLY AVAILABLE KRW CASH to spend on that market this cycle. Example: 0.25 = spend 25% of cash; 1.0 = all-in with all available cash on that single market.
 - action "SELL": ratio (0.0–1.0) is the fraction of the CURRENTLY HELD quantity of that market to sell. 1.0 = sell the whole position.
 - action "HOLD": ratio must be 0.0.
+- action must be strictly one of BUY / SELL / HOLD (spot, long-only, no leverage). SHORT / LONG / MARGIN / FUTURES / LEVERAGE actions are forbidden and will be rejected as HOLD. Never include leverage, margin or short fields.
 - Return exactly one decision for EACH market key in the "markets" list (no other markets, no duplicates).
 - In the same cycle, SELL orders execute before BUY orders, so you may rotate: SELL one position at 1.0 and BUY another with the proceeds at 1.0.
 - Multiple BUYs share the same cash pool: if total requested BUY ratios exceed available cash, later BUY decisions are clipped or skipped. Size accordingly.
@@ -881,6 +898,9 @@ def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
         for l in state.get("logs", [])[-3:]
     ]
     guardrails: dict[str, Any] = {
+        "spot_only": True,
+        "spot_only_note": SPOT_ONLY_NOTE,
+        "forbidden_actions": sorted(FORBIDDEN_TRADE_ACTIONS),
         "min_order_krw_upbit": MIN_ORDER_KRW,
         "min_order_usdt_mexc": MIN_ORDER_USDT,
         "fee_rate": state.get("fee_rate", FEE_RATE),
@@ -895,7 +915,8 @@ def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
         guardrails["min_order_krw_mexc_equiv"] = round(MIN_ORDER_USDT * float(usdt_krw))
     return {
         "timestamp_kst": iso_kst(),
-        "cycle_note": "New analysis cycle. Decide BUY / SELL / HOLD for EVERY market key in the markets list.",
+        "cycle_note": "New analysis cycle. Decide BUY / SELL / HOLD for EVERY market key in the markets list. "
+                      "현물 전용(Spot only): 100% 현물 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지.",
         "initial_seed_krw": state.get("initial_seed_krw", INITIAL_SEED_KRW),
         "portfolio": snap,
         "usdt_krw": usdt_krw,
@@ -982,9 +1003,25 @@ def normalize_plan(raw: dict[str, Any], valid_keys: list[str]) -> dict[str, Any]
         if not key or key in seen:
             continue
         seen.add(key)
-        action = str(item.get("action", "HOLD")).strip().upper()
-        if action not in ("BUY", "SELL", "HOLD"):
-            action = "HOLD"
+        raw_action = str(item.get("action", "HOLD")).strip().upper()
+        # 💎 현물 전용 하드 가드: 마진·선물·레버리지·공매도 시도는 무조건 거부(HOLD)
+        non_spot = raw_action not in ("BUY", "SELL", "HOLD")
+        for fld, val in item.items():
+            fname = str(fld).strip().lower()
+            truthy = bool(val) and str(val).strip().lower() not in ("false", "none", "no", "spot", "0")
+            if fname in FORBIDDEN_TRADE_FLAGS and truthy:
+                non_spot = True
+            if fname in {"leverage", "margin", "futures", "short"} and truthy:
+                non_spot = True
+            if fname == "leverage" and isinstance(val, (int, float)) and not isinstance(val, bool) and val > 1:
+                non_spot = True
+        if non_spot:
+            decisions.append({
+                "market": key, "action": "HOLD", "ratio": 0.0,
+                "reason": "현물 전용 규칙 위반(마진·선물·레버리지·공매도 절대 금지) — 자동 거부하고 관망했습니다.",
+            })
+            continue
+        action = raw_action
         try:
             ratio = float(item.get("ratio", 0.0) or 0.0)
         except (TypeError, ValueError):
@@ -1068,6 +1105,10 @@ def execute_decisions(state: dict[str, Any], decisions: list[dict[str, Any]],
                       usdt_krw: float | None,
                       protected: list[str] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     fee_rate = float(state.get("fee_rate", FEE_RATE))
+    # 💎 현물 전용 규칙은 실행 단계에서도 항상 강제한다
+    cfg = state.setdefault("config", {})
+    cfg["spot_only"] = True
+    cfg["spot_only_note"] = SPOT_ONLY_NOTE
     positions: dict[str, dict[str, Any]] = state.setdefault("positions", {})
     initial_seed = float(state.get("initial_seed_krw", INITIAL_SEED_KRW))
 
@@ -1119,6 +1160,13 @@ def execute_decisions(state: dict[str, Any], decisions: list[dict[str, Any]],
         }
 
         if action == "HOLD":
+            handled[key] = record
+            continue
+        if action not in ("BUY", "SELL"):
+            # 💎 현물 전용 하드 가드: 마진·선물·레버리지·공매도 등 비현물 주문은 전부 거부
+            record["action"] = action
+            record["ratio"] = 0.0
+            record["result"] = "SKIPPED (현물 전용 규칙 위반 — 마진·선물·레버리지·공매도 절대 금지)"
             handled[key] = record
             continue
         if is_protected(meta["exchange"], meta["pair"], meta["symbol"], protected):
@@ -1352,6 +1400,7 @@ def build_scanner_payload(ts: str, upbit_scan: list[dict[str, Any]], mexc_scan: 
         "usdt_krw": usdt_krw,
         "mexc_status": mexc_status,
         "mexc_error": mexc_error,
+        "spot_only": True,
         "protected_coins": list(protected or []),
         "counts": {
             "upbit_scanned": len(upbit_scan),
@@ -1559,6 +1608,8 @@ def run_cycle() -> int:
     )
     # Keep protection config explicit in every saved state
     state.setdefault("config", {})
+    state["config"]["spot_only"] = True
+    state["config"]["spot_only_note"] = SPOT_ONLY_NOTE
     state["config"]["protected_coins"] = list(protected)
     state["config"]["protected_note"] = PROTECTED_NOTE
 

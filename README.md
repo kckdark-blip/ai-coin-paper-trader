@@ -2,6 +2,8 @@
 
 **Upbit(KRW) · MEXC(USDT)** 공개 시세를 매 사이클 자율 스캔하고 **Google Gemini** AI 판단으로 가상 포트폴리오(**초기 시드 100,000 KRW = 10만 원**)를 15분마다 운용하는 모의매매 봇입니다. 실제 주문·결제는 전혀 일어나지 않습니다.
 
+> 💎 **현물 전용 (Spot only)** — 100% 현물(Spot) 매매만 수행하며 **마진·선물·레버리지·공매도 거래는 절대 금지**입니다 (`config.spot_only: true`, 항상 강제).
+
 - 🌐 라이브 대시보드: <https://kckdark-blip.github.io/ai-coin-paper-trader/>
 - ⚙️ 자동 실행: GitHub Actions (`*/15 * * * *`, 매시 0·15·30·45분, UTC = KST 동일)
 
@@ -14,6 +16,7 @@
 | 거래소 | Upbit (KRW) | **Upbit (KRW) + MEXC (USDT)** — Upbit `KRW-USDT` 환율로 KRW 통합 회계 |
 | 비중 제한 | 단일 종목 최대 35% | **제한 없음** — Gemini가 분할 매수부터 100% 몰빵까지 자율 결정 |
 | 보호 종목 | 없음 | **`config.protected_coins`** — 사용자가 기존에 홀딩 중인 코인은 스캔·매매·매도 완전 제외 |
+| 거래 유형 | — | **💎 현물 전용 (Spot only)** — 마진·선물·레버리지·공매도 절대 금지 (`config.spot_only: true`) |
 
 ## 동작 방식
 
@@ -37,12 +40,13 @@
 4. **Python 가드레일** (핵심 안전장치만 유지, 비중 상한 없음)
    - 최소 주문: Upbit **5,000 KRW**, MEXC **5 USDT**(환율 환산, ≈6,800원)
    - 매수·매도 각각 **0.05% 수수료** (`0.0005`) 차감
-   - 현금 음수 불가, 보유 수량 초과 매도(oversell) 불가, 숏·레버리지 없음
+   - 현금 음수 불가, 보유 수량 초과 매도(oversell) 불가
+   - **💎 현물 전용 하드 룰**: `config.spot_only = true` — 100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지. Gemini 시스템 프롬프트·`guardrails`·Python 판단 정규화(`normalize_plan`)·체결(`execute_decisions`) 모든 단계에서 차단하며, `SHORT`/`LONG`/`MARGIN`/`FUTURES`/`LEVERAGE` 같은 비현물 주문이나 `leverage`·`margin`·`short` 필드가 오면 자동으로 `HOLD`/`SKIPPED` 처리됩니다.
    - **단일 종목 비중 제한 없음** — ratio 1.0까지 허용
    - **보호 종목 하드 가드**: `protected_coins`에 걸린 시장은 실행 단계에서도 무조건 `SKIPPED (보호 종목)`
 
 5. **기록 & 대시보드**
-   - `data/state.json`: `positions`/`trades`/`logs`/`equity_history`, `market`(통합 키 스냅샷), `scanner`(이번 사이클 스캔 상위 + 평가 후보), `usdt_krw`, `mexc_status`, `config.protected_coins`
+   - `data/state.json`: `positions`/`trades`/`logs`/`equity_history`, `market`(통합 키 스냅샷), `scanner`(이번 사이클 스캔 상위 + 평가 후보), `usdt_krw`, `mexc_status`, `config.spot_only`, `config.protected_coins`
    - 마켓/포지션 키는 `"UPBIT:KRW-BTC"`, `"MEXC:BTCUSDT"` 형식이며 거래·로그에 `exchange`(`UPBIT`/`MEXC`)가 기록됩니다.
    - `trades` 최근 200건 · `logs` 최근 100건 · `equity_history` 최근 500건 (KST 타임스탬프)
 
@@ -54,6 +58,8 @@
 
 ```json
 "config": {
+  "spot_only": true,
+  "spot_only_note": "100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지.",
   "protected_coins": ["BTC", "ETH"],
   "protected_note": "사용자가 기존에 홀딩 중인 종목 — 봇은 이 코인들을 스캔·매수·매도·손절 대상에서 완전히 제외하며 절대 건드리지 않습니다. 봇은 자기 시드와 자기가 연 포지션만 관리합니다."
 }
@@ -63,6 +69,15 @@
 - 특정 거래소만 제외하려면 `"UPBIT:KRW-BTC"`, `"MEXC:BTCUSDT"`, `"KRW-ETH"` 처럼 적습니다.
 - 환경변수 `PROTECTED_COINS="BTC,ETH"` 로도 추가할 수 있습니다(둘은 합쳐집니다).
 - 기본값은 `[]`(비어 있음)이며, 대시보드의 **🛡️ 보호(홀딩) 종목** 카드와 상단 배지에 현재 설정이 그대로 표시됩니다.
+
+## 💎 현물 전용 (마진·선물·레버리지·공매도 금지)
+
+이 봇은 **100% 현물(Spot) 매매만** 합니다. **마진거래·선물거래·레버리지·공매도는 절대 하지 않습니다.**
+
+- `data/state.json` → `config.spot_only` 는 항상 `true` 이며, `load_state()` · `execute_decisions()` · `run_cycle()` 에서 매번 `true` 로 강제합니다 (파일에 `false` 가 적혀 있어도 무시).
+- Gemini 시스템 프롬프트와 `guardrails` 에 `"100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지."` 규칙을 명시하고, `guardrails.spot_only: true` 도 함께 전달합니다.
+- 비현물 주문(`SHORT`/`LONG`/`MARGIN`/`FUTURES`/`LEVERAGE` 등)이나 `leverage`·`margin`·`short` 필드가 응답에 섞이면 `normalize_plan()` 에서 자동으로 `HOLD` 로 거부하고, 체결 단계에서도 `SKIPPED (현물 전용 규칙 위반)` 처리됩니다.
+- 대시보드 상단에 **💎 현물 전용 (마진·선물 X)** 배지가 표시되고, 안내 배너·푸터에도 같은 내용이 적혀 있습니다.
 
 ## 파일 구성
 
