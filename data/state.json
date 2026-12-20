@@ -3,7 +3,154 @@
   "cash_krw": 1000000,
   "positions": {},
   "trades": [],
-  "logs": [],
-  "equity_history": [],
-  "fee_rate": 0.0005
+  "logs": [
+    {
+      "timestamp": "2026-12-20T13:58:16+09:00",
+      "stance": "DEFENSIVE",
+      "market_summary": "시장이 전반적으로 하락세를 보이며 공포 탐욕 지수가 극단적 공포(13)를 기록 중입니다. 비트코인 15분 RSI가 30 이하로 침체권에 진입했으나, 단기 하락 압력이 지속되고 있어 방어적인 관점에서 시장을 관망합니다.",
+      "decisions": [
+        {
+          "market": "KRW-BTC",
+          "coin": "비트코인",
+          "action": "HOLD",
+          "ratio": 0.0,
+          "reason": "15분 RSI가 29.83으로 과매도 국면이나 단기 이동평균선이 하향 정렬 중이므로 추가 하락 가능성을 주시하며 관망합니다.",
+          "result": "HOLD"
+        },
+        {
+          "market": "KRW-ETH",
+          "coin": "이더리움",
+          "action": "HOLD",
+          "ratio": 0.0,
+          "reason": "전일 대비 하락세를 보이고 있으나 지표상 명확한 반등 시그널이 부족하여 현금 보유를 유지합니다.",
+          "result": "HOLD"
+        },
+        {
+          "market": "KRW-XRP",
+          "coin": "리플",
+          "action": "HOLD",
+          "ratio": 0.0,
+          "reason": "1시간 지표가 약세 흐름을 나타내고 있어 진입 시점을 뒤로 미루고 관망합니다.",
+          "result": "HOLD"
+        },
+        {
+          "market": "KRW-SOL",
+          "coin": "솔라나",
+          "action": "HOLD",
+          "ratio": 0.0,
+          "reason": "24시간 동안 완만한 하락 압박을 받고 있으며 거래량이 제한적이므로 무리한 매수를 자제합니다.",
+          "result": "HOLD"
+        },
+        {
+          "market": "KRW-DOGE",
+          "coin": "도지코인",
+          "action": "HOLD",
+          "ratio": 0.0,
+          "reason": "극단적 시장 공포 속 변동성이 낮고 뚜렷한 추세 전환 시그널이 없어 관망합니다.",
+          "result": "HOLD"
+        }
+      ],
+      "trades_executed": [],
+      "portfolio": {
+        "total_equity_krw": 1000000.0,
+        "cash_krw": 1000000.0,
+        "coin_value_krw": 0.0,
+        "return_krw": 0.0,
+        "return_pct": 0.0
+      },
+      "fear_greed": {
+        "value": 13,
+        "classification": "Extreme Fear",
+        "timestamp": "1797724800"
+      },
+      "model": "gemini-3.5-flash-lite"
+    }
+  ],
+  "equity_history": [
+    {
+      "timestamp": "2026-12-20T13:58:16+09:00",
+      "total_equity_krw": 1000000.0,
+      "cash_krw": 1000000.0,
+      "coin_value_krw": 0.0,
+      "return_pct": 0.0,
+      "btc_price": 62884000.0
+    }
+  ],
+  "fee_rate": 0.0005,
+  "updated_at": "2026-12-20T13:58:16+09:00",
+  "model_used": "gemini-3.5-flash-lite",
+  "summary": {
+    "total_equity_krw": 1000000.0,
+    "cash_krw": 1000000.0,
+    "coin_value_krw": 0.0,
+    "return_krw": 0.0,
+    "return_pct": 0.0
+  },
+  "market": {
+    "KRW-BTC": {
+      "name": "비트코인",
+      "price": 62884000.0,
+      "change_24h_pct": -1.59,
+      "change_1h_pct": -0.07,
+      "change_4h_pct": -1.45,
+      "rsi14_15m": 29.83,
+      "rsi14_1h": 39.79,
+      "ema9_1h": 63445639.8224,
+      "ema21_1h": 63481379.5677,
+      "volume_24h_krw": 78367342380
+    },
+    "KRW-ETH": {
+      "name": "이더리움",
+      "price": 2095000.0,
+      "change_24h_pct": -1.32,
+      "change_1h_pct": -0.1,
+      "change_4h_pct": -1.41,
+      "rsi14_15m": 38.51,
+      "rsi14_1h": 48.63,
+      "ema9_1h": 2106995.6191,
+      "ema21_1h": 2103673.1674,
+      "volume_24h_krw": 46257903779
+    },
+    "KRW-XRP": {
+      "name": "리플",
+      "price": 1060.0,
+      "change_24h_pct": -1.58,
+      "change_1h_pct": 0.0,
+      "change_4h_pct": -1.21,
+      "rsi14_15m": 31.56,
+      "rsi14_1h": 41.12,
+      "ema9_1h": 1067.3044,
+      "ema21_1h": 1069.1918,
+      "volume_24h_krw": 55026095029
+    },
+    "KRW-SOL": {
+      "name": "솔라나",
+      "price": 80400.0,
+      "change_24h_pct": -1.83,
+      "change_1h_pct": -0.06,
+      "change_4h_pct": -1.71,
+      "rsi14_15m": 37.06,
+      "rsi14_1h": 46.0,
+      "ema9_1h": 81068.114,
+      "ema21_1h": 80981.6235,
+      "volume_24h_krw": 18846511180
+    },
+    "KRW-DOGE": {
+      "name": "도지코인",
+      "price": 67.0,
+      "change_24h_pct": -1.47,
+      "change_1h_pct": 0.15,
+      "change_4h_pct": -1.33,
+      "rsi14_15m": 43.21,
+      "rsi14_1h": 49.68,
+      "ema9_1h": 67.3524,
+      "ema21_1h": 67.2438,
+      "volume_24h_krw": 6426506247
+    }
+  },
+  "fng": {
+    "value": 13,
+    "classification": "Extreme Fear",
+    "timestamp": "1797724800"
+  }
 }

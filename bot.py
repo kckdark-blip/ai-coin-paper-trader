@@ -49,7 +49,7 @@ MAX_EQUITY_HISTORY = 500     # Keep latest N equity snapshots
 
 UPBIT_BASE = "https://api.upbit.com/v1"
 FNG_URL = "https://api.alternative.me/fng/?limit=1"
-GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"]
+GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"]
 
 HTTP_HEADERS = {
     "User-Agent": "ai-coin-paper-trader/1.0 (paper trading simulation)",
@@ -469,6 +469,9 @@ def call_gemini(context: dict[str, Any]) -> tuple[dict[str, Any], str]:
         }
         if model.startswith("gemini-2.5"):
             gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        elif model == "gemini-3.8-flash":
+            # keep latency low for the 15-minute cycle
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "low"}
         payload = {
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
             "contents": [{"role": "user", "parts": [{"text": user_text}]}],

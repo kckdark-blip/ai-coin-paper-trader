@@ -10,7 +10,7 @@ Upbit 실시간 시세와 **Google Gemini** AI 판단으로 가상 포트폴리�
 1. **Upbit 공개 API** (키 불필요)로 5개 종목의 현재가·24h 변동률·거래대금과 15분/1시간 캔들(최근 200개)을 가져와 `RSI(14)`, `EMA(9)`, `EMA(21)`, 1시간·4시간 변동률을 계산합니다.
    - 대상: `KRW-BTC`, `KRW-ETH`, `KRW-XRP`, `KRW-SOL`, `KRW-DOGE`
    - 공포탐욕지수(alternative.me)는 실패해도 무시하고 진행합니다.
-2. **Gemini API** (`gemini-2.5-flash`, 실패 시 `gemini-2.0-flash`)에 포트폴리오·시장 스냅샷을 주고 JSON으로 판단을 받습니다.
+2. **Gemini API** (`gemini-3.5-flash-lite` 우선, 실패 시 `gemini-3.8-flash` → `gemini-2.5-flash` 폴백)에 포트폴리오·시장 스냅샷을 주고 JSON으로 판단을 받습니다.
    - `market_summary` (한국어 2~3문장), `stance` (`AGGRESSIVE`/`NEUTRAL`/`DEFENSIVE`), 종목별 `decisions` (`BUY`/`SELL`/`HOLD`, `ratio`, 한국어 `reason`)
 3. **Python 가드레일**이 모든 주문을 검증합니다.
    - 최소 주문 5,000 KRW
