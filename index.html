@@ -818,7 +818,7 @@
     $("scanTopBody").innerHTML =
       topList("UPBIT · 24h 거래대금 상위 (색상 진함 = 이번 사이클 평가)", upTop) +
       topList("MEXC · 24h 거래량 상위 (USDT)", mxTop) +
-      (mexTop.length ? '' : '<div class="prot-note">MEXC 후보가 없습니다 (사용 불가 또는 데이터 없음).</div>');
+      (mxTop.length ? '' : '<div class="prot-note">MEXC 후보가 없습니다 (사용 불가 또는 데이터 없음).</div>');
   }
 
   function renderProtected(protectedCoins, cfg, scanner) {
