@@ -2453,7 +2453,10 @@
   "config": {
     "spot_only": true,
     "spot_only_note": "100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지.",
-    "protected_coins": [],
+    "protected_coins": [
+      "BABYDOGE",
+      "1MBABYDOGE"
+    ],
     "protected_note": "사용자가 기존에 홀딩 중인 종목 — 봇은 이 코인들을 스캔·매수·매도·손절 대상에서 완전히 제외하며 절대 건드리지 않습니다. 봇은 자기 시드와 자기가 연 포지션만 관리합니다."
   }
 }

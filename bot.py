@@ -57,7 +57,7 @@ MIN_ORDER_USDT = 5.0            # Minimum order on MEXC (~5 USDT)
 # Coins the user already holds outside the bot: NEVER scanned, bought, sold or touched.
 # Edit state.json -> config.protected_coins (e.g. ["BTC", "ETH"] or ["UPBIT:KRW-BTC"])
 # or pass the PROTECTED_COINS env var as a comma-separated list.
-DEFAULT_PROTECTED_COINS: list[str] = []
+DEFAULT_PROTECTED_COINS: list[str] = ["BABYDOGE", "1MBABYDOGE"]
 PROTECTED_NOTE = ("사용자가 기존에 홀딩 중인 종목 — 봇은 이 코인들을 스캔·매수·매도·손절 대상에서 "
                   "완전히 제외하며 절대 건드리지 않습니다. 봇은 자기 시드와 자기가 연 포지션만 관리합니다.")
 
