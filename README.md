@@ -3,6 +3,8 @@
 **Upbit(KRW) · MEXC(USDT)** 공개 시세를 매 사이클 자율 스캔하고 **Google Gemini** AI 판단으로 가상 포트폴리오(**초기 시드 100,000 KRW = 10만 원**)를 15분마다 운용하는 모의매매 봇입니다. 실제 주문·결제는 전혀 일어나지 않습니다.
 
 > 💎 **현물 전용 (Spot only)** — 100% 현물(Spot) 매매만 수행하며 **마진·선물·레버리지·공매도 거래는 절대 금지**입니다 (`config.spot_only: true`, 항상 강제).
+>
+> ⚡ **적극 단타 모드 (Active Short-Term Spot)** — 15분·1시간봉 단기 셋업(과매도 RSI 반등, 1h 모멘텀 전환, EMA9/EMA21 교차·컬, 고거래량 변동성 딥)을 놓치지 않고 매 사이클 가용 현금의 15~40% 전술 프로브(신호 정렬 시 50~100%까지)로 적극 진입하고, +1.5~4% 단기 익절 / -2~3% 손절 / 모멘텀 소멸 시 빠른 회전매매를 합니다. 과거 `HOLD`·`DEFENSIVE` 판단에 억매이지 않고 매 사이클 라이브 지표를 새로 평가합니다.
 
 - 🌐 라이브 대시보드: <https://kckdark-blip.github.io/ai-coin-paper-trader/>
 - ⚙️ 자동 실행: GitHub Actions (`*/15 * * * *`, 매시 0·15·30·45분, UTC = KST 동일)
@@ -32,10 +34,11 @@
    - Upbit `GET /v1/ticker?markets=KRW-USDT` 로 실시간 `KRW-USDT` 환율을 받아 MEXC USDT 가격·손익을 KRW로 환산합니다(`state.json → usdt_krw`).
    - MEXC가 HTTP 403/451(지역 차단 등)을 반환하면 사이클은 죽지 않고 **`mexc_status: "unavailable"`** 로 기록한 뒤 Upbit만으로 계속 운용합니다. 보유 중인 MEXC 코인은 마지막 스냅샷(`stale: true`)으로 평가만 하고 매매는 보류합니다.
 
-3. **Gemini API** (`gemini-3.5-flash-lite` 우선, 실패 시 `gemini-3.8-flash` → `gemini-2.5-flash` 폴백)
+3. **Gemini API** (`gemini-3.5-flash-lite` 우선, 실패 시 `gemini-3.8-flash` 폴백 — 폐기된 `gemini-2.5-flash`는 제거)
    - 포트폴리오·환율·거래소 상태·후보별 지표·보유 포지션·최근 매매/일지를 JSON으로 주고 JSON 판단을 받습니다.
    - 출력: `market_summary` (한국어 2~3문장), `stance` (`AGGRESSIVE`/`NEUTRAL`/`DEFENSIVE`), 후보별 `decisions` (`BUY`/`SELL`/`HOLD`, `ratio` 0.0~1.0, 한국어 `reason`).
    - `BUY`의 `ratio` = 가용 현금 중 사용 비율 (**1.0 = 전액 몰빵**), `SELL`의 `ratio` = 보유 수량 중 매도 비율 (1.0 = 전량 매도). 같은 사이클에서는 **SELL이 먼저 체결**되어 회전 매매(팔고 바로 사기)가 가능합니다.
+   - **⚡ 적극 단타 모드**: 시스템 프롬프트가 15분/1시간 단기 셋업 중심의 액티브 스캘퍼로 동작하도록 지시합니다. 극단적 공포(Fear & Greed)도 진입 금지 사유가 아니며, 단기 후보가 있으면 100% 현금 관망 대신 15~40% 전술 프로브(고확신 시 50~100%)로 진입하고 +1.5~4% 익절·-2~3% 손절·모멘텀 둔화 시 회전매매를 지시합니다. 매 사이클 라이브 지표만 새로 평가하고 이전 `HOLD`/`DEFENSIVE` 로그에 억매이지 않습니다.
 
 4. **Python 가드레일** (핵심 안전장치만 유지, 비중 상한 없음)
    - 최소 주문: Upbit **5,000 KRW**, MEXC **5 USDT**(환율 환산, ≈6,800원)

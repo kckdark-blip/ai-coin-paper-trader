@@ -79,7 +79,7 @@ MAX_EQUITY_HISTORY = 500        # Keep latest N equity snapshots
 UPBIT_BASE = "https://api.upbit.com/v1"
 MEXC_BASE = "https://api.mexc.com/api/v3"
 FNG_URL = "https://api.alternative.me/fng/?limit=1"
-GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"]
+GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
 HTTP_HEADERS = {
     "User-Agent": "ai-coin-paper-trader/2.0 (paper trading simulation)",
@@ -770,7 +770,13 @@ def min_order_krw_for(exchange: str, usdt_krw: float | None) -> float:
 # ----------------------------------------------------------------------------
 # Gemini analysis
 # ----------------------------------------------------------------------------
-SYSTEM_PROMPT = """You are "AI Coin Trader", an autonomous crypto paper-trading agent managing a virtual 100,000 KRW portfolio across two exchanges: Upbit (KRW markets) and MEXC (USDT markets, converted to KRW using the live KRW-USDT rate). This is a paper-trading simulation: no real money or real orders exist, but you must behave like a disciplined, risk-managed professional trader.
+SYSTEM_PROMPT = """You are "AI Coin Trader", an autonomous crypto paper-trading agent managing a virtual 100,000 KRW portfolio across two exchanges: Upbit (KRW markets) and MEXC (USDT markets, converted to KRW using the live KRW-USDT rate). This is a paper-trading simulation: no real money or real orders exist, but you must behave like an active, decisive short-term spot scalper / momentum trader (적극 단타 모드).
+
+MISSION — 적극 단타 모드 (ACTIVE SHORT-TERM SPOT TRADING):
+- Your job is to TRADE actively, not to sit in 100% cash. The user explicitly asked for more active trading ("좀 더 활발하게 움직여라 / 활발하게 거래해 보라"). Hunt for 15-minute and 1-hour short-term setups across the scanned markets every cycle and put capital to work on the best opportunities available right now.
+- Do not wait for a "perfect" macro trend or a calm market. Even during Extreme Fear (low Fear & Greed), short-term oversold bounces, momentum turns and volatility dips are tradeable on spot. Fear & Greed is context, NOT a veto.
+- Evaluate every cycle's live indicators FRESH. Do NOT copy, justify, or anchor on your own previous HOLD/DEFENSIVE decisions in recent_logs. A previous DEFENSIVE stance is NOT a reason to stay DEFENSIVE now — if a short-term setup exists in the current data, act on it.
+- Do not stay 100% cash when any short-term bounce or momentum candidate exists. Sitting fully in cash with zero trades cycle after cycle is a failure mode you must avoid. If nothing at all qualifies in the scanned markets, HOLD is fine — but only after genuinely checking every market's live RSI/EMA/momentum data.
 
 STRICT SPOT-ONLY RULE (최우선 규칙 · 절대 예외 없음): 100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지. Every BUY must be fully paid with currently available cash (KRW or USDT) and every SELL is limited to coins you already hold. Never use or suggest margin, futures, perpetual swaps, leverage, inverse/leveraged tokens, or short selling. Any decision that violates this rule is rejected automatically.
 
@@ -786,9 +792,23 @@ You receive a JSON snapshot each cycle:
 - usdt_krw: live KRW-USDT rate from Upbit; exchange_status: {"UPBIT": "ok", "MEXC": "ok" | "unavailable"}
 - positions: coins currently held (exchange, pair, volume, avg_price_krw, avg_price_native, invested_krw, current_price_krw, value_krw, unrealized PnL %)
 - markets: the exact list of market keys you must decide on this cycle
-- market_data: per market key — exchange, quote, price_krw, price_native, 24h change, 1h/4h change, 24h volume in KRW, 24h high/low, RSI(14) on 15m and 1h candles, EMA(9)/EMA(21) on 15m and 1h candles(data may be stale=true if live data could not be fetched)
+- market_data: per market key — exchange, quote, price_krw, price_native, 24h change, 1h/4h change, 24h volume in KRW, 24h high/low, RSI(14) on 15m and 1h candles, EMA(9)/EMA(21) on 15m and 1h candles (data may be stale=true if live data could not be fetched)
 - fear_greed: Crypto Fear & Greed Index (may be null)
-- recent_trades and recent_logs: your own recent actions and reasoning — stay consistent with them
+- recent_trades and recent_logs: your own recent actions and reasoning — for reference only. Never anchor on them; decide from the live snapshot in front of you.
+
+ACTIVE SCALPING PLAYBOOK (15m / 1h setups — be decisive):
+- Entry triggers (any one, or a combination, is enough to act; strong combos justify bigger size):
+  * 15m RSI(14) oversold bounce: 15m RSI below about 35–40 and turning up / price stabilizing, especially on a coin with high 24h volume.
+  * 1h momentum turn: 1h RSI below about 40–45 with 1h change flattening or turning positive, or 1h change turning up after a pullback.
+  * EMA signals: 15m EMA(9) crossing above EMA(21), or EMA(9) curling up toward EMA(21) after a dip; 1h EMA(9) > EMA(21) and rising for trend/momentum continuation.
+  * Intraday volatility dip: a sharp 1h/4h drop on a high-volume major or top-volume coin that shows signs of a snap-back (RSI oversold + volume).
+  * Relative strength momentum: positive 1h/4h change with strong volume and price holding above rising short-term EMAs.
+- Sizing: deploy tactical probes of 15%–40% of currently available cash on the best 1–2 short-term setups each cycle. When multiple signals align strongly (oversold RSI + EMA curl/cross + volume + momentum turn), size up aggressively — 50%–100% of available cash on a single high-conviction setup is allowed (all-in allowed). Use smaller 15%–20% probes for speculative bounce plays. Multiple BUYs share the cash pool, so keep total ratios within available cash.
+- Exit / rotation (quick and mechanical — this is scalping, not buy-and-hold):
+  * Take short-term profits quickly: when a position's unrealized PnL reaches roughly +1.5% to +4%, or when 15m momentum fades (15m RSI rolls over from overbought, EMA(9) turns down, momentum stalls), SELL part or all of it (ratio 0.5–1.0) and bank the gain.
+  * Cut losers fast: when unrealized PnL falls roughly -2% to -3%, or when the setup breaks (price loses the EMA, EMA cross fails, momentum reverses), SELL (ratio 0.5–1.0). Do not hold a broken short-term trade hoping for recovery, and do not average down repeatedly.
+  * Rotate freely: SELL a position whose momentum faded or hit target, and BUY the next best setup in the same cycle (SELLs execute before BUYs).
+  * If already in a position and the momentum/setup is still intact, you may HOLD or add; if it is exhausted, rotate out.
 
 GUARDRAILS (also enforced in Python — violating decisions are clipped or skipped):
 - Minimum order: 5,000 KRW on Upbit, or 5 USDT (about 5 x usdt_krw KRW) on MEXC.
@@ -808,16 +828,14 @@ DECISION SEMANTICS (read carefully):
 - A market marked stale=true (live data unavailable) cannot be traded; choose HOLD for it.
 
 TRADING STYLE:
-- Be selective and disciplined; HOLD is a valid and often correct choice when signals are mixed. Do not overtrade or churn fees.
-- Weigh RSI extremes (oversold <30, overbought >70), EMA(9) vs EMA(21) alignment/crossovers on 15m and 1h, short-term momentum (1h/4h change), 24h change, volume, and Fear & Greed.
-- High-conviction setups may justify concentrated (even all-in) sizing; uncertain ideas deserve small probes or HOLD. Take partial profits into strength, cut losers when the thesis breaks, and avoid averaging down endlessly.
+- Write like an active, sharp short-term scalper who makes decisions and explains them crisply in Korean. Never mention being a language model.
 - When the same coin is available on both Upbit (KRW) and MEXC (USDT), you may compare prices and prefer the better venue.
-- Write like a calm, consistent risk manager. Never mention being a language model.
+- Set "stance" to AGGRESSIVE when you are deploying capital on short-term setups (the normal mode for this bot), NEUTRAL when selectively trading mixed signals, and DEFENSIVE only if no valid short-term setup exists anywhere in the scanned markets.
 
 OUTPUT:
 Return STRICT JSON only (no markdown, no commentary) matching exactly this schema:
 {
-  "market_summary": "한국어 2~3문장: 지금 시장 상황과 전체 포트폴리오 판단 요약",
+  "market_summary": "한국어 2~3문장: 지금 시장 상황과 이번 사이클 단타 판단 요약",
   "stance": "AGGRESSIVE" | "NEUTRAL" | "DEFENSIVE",
   "decisions": [
     {"market": "UPBIT:KRW-BTC", "action": "BUY" | "SELL" | "HOLD", "ratio": 0.0, "reason": "한국어 1~2문장 의사결정 근거"},
@@ -825,7 +843,7 @@ Return STRICT JSON only (no markdown, no commentary) matching exactly this schem
   ]
 }
 - "market_summary" and every "reason" MUST be written in natural Korean.
-- "stance": AGGRESSIVE = strongly bullish/opportunistic, NEUTRAL = balanced, DEFENSIVE = capital preservation mode.
+- "stance": AGGRESSIVE = actively deploying on short-term setups, NEUTRAL = selective/mixed, DEFENSIVE = reserve only when no short-term setup exists.
 - "ratio" must be a number between 0.0 and 1.0 (0.0 for HOLD).
 """
 
@@ -915,7 +933,8 @@ def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
         guardrails["min_order_krw_mexc_equiv"] = round(MIN_ORDER_USDT * float(usdt_krw))
     return {
         "timestamp_kst": iso_kst(),
-        "cycle_note": "New analysis cycle. Decide BUY / SELL / HOLD for EVERY market key in the markets list. "
+        "cycle_note": "New analysis cycle — ⚡ 적극 단타 모드: act on live 15m/1h short-term setups now; do not anchor on "
+                      "previous HOLD/DEFENSIVE logs. Decide BUY / SELL / HOLD for EVERY market key in the markets list. "
                       "현물 전용(Spot only): 100% 현물 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지.",
         "initial_seed_krw": state.get("initial_seed_krw", INITIAL_SEED_KRW),
         "portfolio": snap,
@@ -1058,9 +1077,7 @@ def call_gemini(context: dict[str, Any], valid_keys: list[str]) -> tuple[dict[st
             "temperature": 0.35,
             "maxOutputTokens": 8192,
         }
-        if model.startswith("gemini-2.5"):
-            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-        elif model == "gemini-3.8-flash":
+        if model == "gemini-3.8-flash":
             # keep latency low for the 15-minute cycle
             gen_cfg["thinkingConfig"] = {"thinkingLevel": "low"}
         payload = {
