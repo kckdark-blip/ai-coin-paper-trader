@@ -8,7 +8,13 @@
     * MEXC : top ~15 USDT spot pairs ranked by 24h quote volume
     * Stablecoins / leveraged tokens are filtered out; EVERY coin currently held in
       `positions` is always included so open positions are never dropped.
-- Fetches 15m / 1h candles for the top candidates (top 12 Upbit + top 10 MEXC + held)
+- 🐸 밈코인 위주 초단타 회전 모드 (MEME_SCALP): the scanner FIRST picks meme-coin
+  candidates (MEME_COINS pool, 24h trade value >= MEME_MIN_VOLUME_KRW) and fills the
+  remaining evaluation slots with top-volume alts; the AI is prompted to prefer meme
+  setups (+5~12% quick take-profit / -8~10% disciplined stop-loss / momentum-fade
+  rotation) and to rotate legacy non-meme positions naturally instead of force-selling.
+- Fetches 15m / 1h candles for the top candidates (meme-priority: up to 10 Upbit memes + 6 MEXC
+  memes, then top-volume alts to fill 14 Upbit + 10 MEXC slots, + held)
   and computes RSI(14), EMA(9)/EMA(21), 1h / 4h momentum.
 - Asks Google Gemini to manage a virtual 100,000 KRW portfolio across both exchanges.
   Position sizing is fully autonomous: from tiny probes up to 100% all-in ("몰빵").
@@ -67,10 +73,35 @@ FORBIDDEN_TRADE_ACTIONS = {"SHORT", "LONG", "LEVERAGE", "MARGIN", "FUTURES", "PE
                            "OPEN_SHORT", "OPEN_LONG", "SHORT_SELL"}
 FORBIDDEN_TRADE_FLAGS = {"short", "margin", "futures", "perp", "swap", "isolated", "cross"}
 
-SCAN_UPBIT_TOP = 20             # Scan top 20 KRW markets by 24h trade value
-SCAN_MEXC_TOP = 15              # Scan top 15 USDT pairs by 24h quote volume
-EVAL_UPBIT_TOP = 12             # Fetch candles / evaluate top 12 Upbit candidates
-EVAL_MEXC_TOP = 10              # Fetch candles / evaluate top 10 MEXC candidates
+SCAN_UPBIT_TOP = 20             # Dashboard: show top 20 KRW markets by 24h trade value
+SCAN_MEXC_TOP = 15              # Dashboard: show top 15 USDT pairs by 24h quote volume
+EVAL_UPBIT_TOP = 14             # Upbit evaluation slots: meme-priority (up to 10) + top-volume alts to fill
+EVAL_MEXC_TOP = 10              # MEXC evaluation slots: meme-priority (up to 6) + top-volume alts to fill
+EVAL_UPBIT_MEME_TOP = 10        # 🐸 Meme candidates prioritised on Upbit
+EVAL_MEXC_MEME_TOP = 6          # 🐸 Meme candidates prioritised on MEXC
+MEME_MIN_VOLUME_KRW = 100_000_000   # 🐸 Meme candidate minimum 24h trade value (1억 원) — filters dust
+
+# ----------------------------------------------------------------------------
+# 🐸 밈코인 위주 초단타 회전 모드 (MEME_SCALP) — strategy text for state/config/dashboard
+# ----------------------------------------------------------------------------
+STRATEGY_MODE = "MEME_SCALP"
+STRATEGY_NOTE = ("밈코인 위주 초단타 회전 모드 — 24h 거래대금 1억 원 이상 밈코인을 우선 후보로 편성해 "
+                 "15분·1시간 단기 셋업으로 회전합니다. 빠른 익절(+5~12%)·규율 있는 손절(-8~10%), "
+                 "모멘텀 둔화 시 즉시 교체. 기존 비밈코인 보유 포지션은 강제 청산하지 않고 자연스럽게 "
+                 "익절·교체하며 밈코인 비중을 늘립니다. (현물 전용 · 보호 종목 절대 제외)")
+
+# Meme-coin universe (base symbols, upper-case). Upbit KRW + MEXC USDT listed meme coins.
+MEME_COINS: set[str] = {
+    # Upbit KRW listed / majors
+    "DOGE", "SHIB", "PEPE", "TRUMP", "NOT", "PENGU", "PUMP", "TOSHI", "MOODENG", "MEW", "SPX", "WIF",
+    "MEME", "MEME2", "ANIME",
+    # broader MEXC / global meme pool
+    "BONK", "FLOKI", "POPCAT", "PNUT", "BRETT", "BOME", "NEIRO", "TURBO", "ACT", "MOG", "FARTCOIN",
+    "GOAT", "DOGS", "MUBARAK", "BAN", "BANANAS31", "AI16Z", "PONKE", "WEN", "SLERF", "MYRO", "BILLY",
+    "MICHI", "CHILLGUY", "GIGA", "WOJAK", "PIPPIN", "ZEREBRO", "ARC", "DEGEN", "HIGHER", "BASED", "RATS",
+}
+# User-held protected coins — NEVER part of the meme trading universe (hard excluded).
+MEME_NEVER_TRADE: set[str] = {"BABYDOGE", "1MBABYDOGE"}
 
 MAX_TRADES = 200                # Keep latest N trades
 MAX_LOGS = 100                  # Keep latest N analysis logs
@@ -92,8 +123,10 @@ COIN_NAMES = {
     "BNB": "바이낸스코인", "ADA": "에이다", "TRX": "트론", "LTC": "라이트코인", "BCH": "비트코인캐시",
     "XLM": "스텔라루멘", "LINK": "체인링크", "AVAX": "아발란체", "SUI": "수이", "NEAR": "니어",
     "UNI": "유니스왑", "ENA": "에테나", "PEPE": "페페", "WLD": "월드코인", "FET": "페치",
-    "HYPE": "하이퍼리퀴드", "TAO": "비탈릭", "PUMP": "펌프", "INJ": "인젝티브", "GALA": "갈라",
-    "FIL": "파일코인", "HBAR": "헤데라", "TRUMP": "트럼프", "AERO": "에어로드롬", "STRK": "스타크넷",
+    "HYPE": "하이퍼리퀴드", "TAO": "비탈릭", "PUMP": "펌프펀", "INJ": "인젝티브", "GALA": "갈라",
+    "SHIB": "시바이누", "NOT": "낫코인", "PENGU": "펏지펭귄", "TOSHI": "토시", "MEME2": "밈코인",
+    "ANIME": "애니메코인", "BONK": "본크", "WIF": "도그위프햇", "FLOKI": "플로키", "WOJAK": "워작",
+    "FIL": "파일코인", "HBAR": "헤데라", "TRUMP": "오피셜트럼프", "AERO": "에어로드롬", "STRK": "스타크넷",
     "ZRO": "레이어제로", "ETHFI": "이더파이", "XPL": "플라즈마", "LIT": "리트", "SC": "시아코인",
     "EGLD": "멀티버스X", "IQ": "아이큐", "WLFI": "월드리버티파이낸셜", "MMT": "모멘텀",
 }
@@ -229,6 +262,18 @@ def pair_symbol(exchange: str, pair: str) -> str:
     return pr
 
 
+def is_meme_symbol(symbol: str) -> bool:
+    """True if the base symbol belongs to the 🐸 meme-coin universe.
+
+    Protected user-held coins (BABYDOGE / 1MBABYDOGE) are NEVER meme candidates —
+    even if someone adds them to MEME_COINS later.
+    """
+    sym = (symbol or "").upper().strip()
+    if not sym or sym in MEME_NEVER_TRADE:
+        return False
+    return sym in MEME_COINS
+
+
 def is_stable_or_leveraged(base: str) -> bool:
     b = (base or "").upper().strip()
     if not b:
@@ -271,6 +316,8 @@ def default_state() -> dict[str, Any]:
             "spot_only_note": SPOT_ONLY_NOTE,
             "protected_coins": list(DEFAULT_PROTECTED_COINS),  # 사용자 기존 홀딩 — 봇 절대 개입 금지
             "protected_note": PROTECTED_NOTE,
+            "strategy_mode": STRATEGY_MODE,                    # 🐸 밈코인 위주 초단타 회전 모드
+            "strategy_note": STRATEGY_NOTE,
         },
     }
 
@@ -301,6 +348,9 @@ def load_state() -> dict[str, Any]:
                 coins = list(DEFAULT_PROTECTED_COINS)
             cfg["protected_coins"] = [str(c).strip() for c in coins if str(c).strip()]
             cfg.setdefault("protected_note", PROTECTED_NOTE)
+            # 🐸 밈코인 위주 초단타 회전 모드 표시 (구 state.json 호환 — 없으면 채워 넣기만 함)
+            cfg.setdefault("strategy_mode", STRATEGY_MODE)
+            cfg.setdefault("strategy_note", STRATEGY_NOTE)
             # 💎 현물 전용 규칙은 항상 강제 — state.json 에 false 가 적혀 있어도 True 로 덮어쓴다
             cfg["spot_only"] = True
             cfg["spot_only_note"] = SPOT_ONLY_NOTE
@@ -360,6 +410,7 @@ def scan_upbit(protected: list[str] | None = None) -> list[dict[str, Any]]:
             "volume_24h_coin": vol_coin,
             "high_native": high,
             "low_native": low,
+            "is_meme": is_meme_symbol(base),
         })
     items.sort(key=lambda x: x["volume_24h_krw"], reverse=True)
     return items
@@ -389,6 +440,7 @@ def build_upbit_item(row: dict[str, Any]) -> dict[str, Any] | None:
         "change_24h_pct": round(chg, 2),
         "volume_24h_native": volume_krw, "volume_24h_krw": round(volume_krw),
         "volume_24h_coin": vol_coin, "high_native": high, "low_native": low,
+        "is_meme": is_meme_symbol(base),
     }
 
 
@@ -458,6 +510,7 @@ def build_mexc_item(row: dict[str, Any], usdt_krw: float) -> dict[str, Any] | No
         "volume_24h_krw": round(quote_volume * rate),
         "high_native": high, "low_native": low,
         "usdt_krw": rate,
+        "is_meme": is_meme_symbol(base),
     }
 
 
@@ -630,6 +683,7 @@ def evaluate_candidate(item: dict[str, Any], usdt_krw: float) -> dict[str, Any]:
         "ema21_1h": compute_ema(closes60, 21),
         "last_candle_15m_kst": c15[-1]["ts"] if c15 else None,
         "stale": False,
+        "is_meme": bool(item.get("is_meme", is_meme_symbol(item.get("symbol", "")))),
     }
 
 
@@ -670,45 +724,99 @@ def stale_entry_from_state(key: str, prev: dict[str, Any] | None,
             "rsi14_15m": None, "rsi14_1h": None,
             "ema9_15m": None, "ema21_15m": None, "ema9_1h": None, "ema21_1h": None,
             "last_candle_15m_kst": None, "stale": True,
+            "is_meme": is_meme_symbol(symbol),
         }
     return None
 
 
 # ----------------------------------------------------------------------------
-# Candidate selection (Upbit top 12 + MEXC top 10 + every held position)
+# Candidate selection — 🐸 meme coins FIRST, then top-volume alts, + every held position
 # ----------------------------------------------------------------------------
+def _is_liquid_meme(item: dict[str, Any], protected: list[str] | None) -> bool:
+    """Meme candidate: in the meme pool, not protected, and 24h trade value >= threshold."""
+    if not item or not is_meme_symbol(item.get("symbol", "")):
+        return False
+    if is_protected(item.get("exchange", ""), item.get("pair", ""), item.get("symbol", ""), protected):
+        return False
+    try:
+        vol = float(item.get("volume_24h_krw") or 0.0)
+    except (TypeError, ValueError):
+        vol = 0.0
+    return vol >= float(MEME_MIN_VOLUME_KRW)
+
+
 def select_targets(state: dict[str, Any], upbit_scan: list[dict[str, Any]],
                    mexc_scan: list[dict[str, Any]], usdt_krw: float | None,
                    mexc_status: str, protected: list[str] | None = None) -> list[dict[str, Any]]:
+    """Evaluation candidates — 🐸 meme coins first.
+
+    Priority order:
+      1. Meme coins (MEME_COINS pool, 24h trade value >= MEME_MIN_VOLUME_KRW), ranked by volume:
+         up to EVAL_UPBIT_MEME_TOP on Upbit, then up to EVAL_MEXC_MEME_TOP on MEXC (symbols
+         already picked on Upbit are skipped so each meme coin is evaluated once).
+      2. Top-volume non-meme alts fill the remaining Upbit / MEXC evaluation slots
+         (backup when meme setups are thin). Sub-threshold meme dust is never picked.
+      3. Every held position is ALWAYS included (unless protected).
+    Protected coins (BABYDOGE / 1MBABYDOGE etc.) are never selected.
+    """
     held = state.get("positions", {}) or {}
     targets: list[dict[str, Any]] = []
     seen: set[str] = set()
+    meme_symbols: set[str] = set()
     upbit_by_pair = {x["pair"]: x for x in upbit_scan}
     mexc_by_pair = {x["pair"]: x for x in mexc_scan}
+    upbit_count = 0
+    mexc_count = 0
 
     def blocked(ex: str, pair: str, symbol: str) -> bool:
         return is_protected(ex, pair, symbol, protected)
 
-    for item in upbit_scan[:EVAL_UPBIT_TOP]:
-        if blocked("UPBIT", item["pair"], item["symbol"]):
-            continue
-        key = make_key("UPBIT", item["pair"])
+    def add(ex: str, item: dict[str, Any], is_meme: bool) -> bool:
+        nonlocal upbit_count, mexc_count
+        pair = item["pair"]
+        if blocked(ex, pair, item["symbol"]):
+            return False
+        key = make_key(ex, pair)
         if key in seen:
-            continue
+            return False
         seen.add(key)
-        targets.append({"key": key, "item": item, "held": key in held})
+        targets.append({"key": key, "item": item, "held": key in held, "is_meme": bool(is_meme)})
+        if ex == "UPBIT":
+            upbit_count += 1
+        else:
+            mexc_count += 1
+        return True
+
+    # ---- 1) 🐸 Meme coins first (ranked by 24h trade value) ----
+    upbit_memes = [it for it in upbit_scan if _is_liquid_meme(it, protected)]
+    for item in upbit_memes[:EVAL_UPBIT_MEME_TOP]:
+        if add("UPBIT", item, True):
+            meme_symbols.add(item["symbol"].upper())
 
     if mexc_status == "ok":
-        for item in mexc_scan[:EVAL_MEXC_TOP]:
-            if blocked("MEXC", item["pair"], item["symbol"]):
-                continue
-            key = make_key("MEXC", item["pair"])
-            if key in seen:
-                continue
-            seen.add(key)
-            targets.append({"key": key, "item": item, "held": key in held})
+        mexc_memes = [it for it in mexc_scan
+                      if _is_liquid_meme(it, protected) and it["symbol"].upper() not in meme_symbols]
+        for item in mexc_memes[:EVAL_MEXC_MEME_TOP]:
+            if add("MEXC", item, True):
+                meme_symbols.add(item["symbol"].upper())
 
-    # Every held coin is ALWAYS included, even if it dropped out of the top lists
+    # ---- 2) Fill remaining slots with top-volume non-meme alts ----
+    for item in upbit_scan:
+        if upbit_count >= EVAL_UPBIT_TOP:
+            break
+        if is_meme_symbol(item.get("symbol", "")):
+            continue  # memes already handled in step 1 (sub-threshold meme dust stays excluded)
+        add("UPBIT", item, False)
+
+    if mexc_status == "ok":
+        for item in mexc_scan:
+            if mexc_count >= EVAL_MEXC_TOP:
+                break
+            if is_meme_symbol(item.get("symbol", "")):
+                continue
+            add("MEXC", item, False)
+
+    # ---- 3) Every held coin is ALWAYS included, even if it dropped out of the top lists ----
     for key, pos in held.items():
         if key in seen:
             continue
@@ -728,7 +836,7 @@ def select_targets(state: dict[str, Any], upbit_scan: list[dict[str, Any]],
             item = mexc_by_pair.get(pair)
             if item is None:
                 item = fetch_mexc_single_ticker(pair, usdt_krw)
-        targets.append({"key": key, "item": item, "held": True,
+        targets.append({"key": key, "item": item, "held": True, "is_meme": is_meme_symbol(symbol),
                         "exchange": ex, "pair": pair, "position": pos})
     return targets
 
@@ -770,45 +878,57 @@ def min_order_krw_for(exchange: str, usdt_krw: float | None) -> float:
 # ----------------------------------------------------------------------------
 # Gemini analysis
 # ----------------------------------------------------------------------------
-SYSTEM_PROMPT = """You are "AI Coin Trader", an autonomous crypto paper-trading agent managing a virtual 100,000 KRW portfolio across two exchanges: Upbit (KRW markets) and MEXC (USDT markets, converted to KRW using the live KRW-USDT rate). This is a paper-trading simulation: no real money or real orders exist, but you must behave like an active, decisive short-term spot scalper / momentum trader (적극 단타 모드).
+SYSTEM_PROMPT = """You are "AI Coin Trader", an autonomous crypto paper-trading agent managing a virtual 100,000 KRW portfolio across two exchanges: Upbit (KRW markets) and MEXC (USDT markets, converted to KRW using the live KRW-USDT rate). This is a paper-trading simulation: no real money or real orders exist. Your current strategy is 🐸 밈코인 위주 초단타 회전 모드 (MEME_SCALP) — a meme-coin-first, ultra-short-term spot scalper that rotates quickly.
 
-MISSION — 적극 단타 모드 (ACTIVE SHORT-TERM SPOT TRADING):
-- Your job is to TRADE actively, not to sit in 100% cash. The user explicitly asked for more active trading ("좀 더 활발하게 움직여라 / 활발하게 거래해 보라"). Hunt for 15-minute and 1-hour short-term setups across the scanned markets every cycle and put capital to work on the best opportunities available right now.
+MISSION — 🐸 밈코인 위주 초단타 회전 (MEME-SCALP ROTATION):
+- The user explicitly asked for meme-coin-focused short-term trading ("밈코인 위주로 단타 매매 진행해봐"). Your job is to TRADE actively — not to sit in 100% cash — and to make MEME COINS the core of new buying and rotation.
+- Every market in market_data carries "is_meme": true | false. The scanner collects meme candidates FIRST from the meme universe (DOGE, SHIB, PEPE, TRUMP, NOT, PENGU, MEME2, PUMP, TOSHI, ANIME, BONK, WIF, WOJAK … see guardrails.meme_pool) with 24h trade value >= 100,000,000 KRW; non-meme high-volume alts are included only to fill the remaining slots and as a backup.
+- PREFER MEME COINS for new entries: when any meme candidate (is_meme=true) has a valid short-term setup, put most of your new buying power this cycle (aim ~70–100% of what you buy) into meme-coin setups, picking the best 1–3 by momentum, volume and volatility. Buy non-meme alts only when no meme setup qualifies (or as a smaller secondary position when a major has an exceptional setup).
+- Meme coins move far faster than majors: one 15m candle can swing ±5–15%. Size and exit accordingly (see the playbook below).
 - Do not wait for a "perfect" macro trend or a calm market. Even during Extreme Fear (low Fear & Greed), short-term oversold bounces, momentum turns and volatility dips are tradeable on spot. Fear & Greed is context, NOT a veto.
 - Evaluate every cycle's live indicators FRESH. Do NOT copy, justify, or anchor on your own previous HOLD/DEFENSIVE decisions in recent_logs. A previous DEFENSIVE stance is NOT a reason to stay DEFENSIVE now — if a short-term setup exists in the current data, act on it.
-- Do not stay 100% cash when any short-term bounce or momentum candidate exists. Sitting fully in cash with zero trades cycle after cycle is a failure mode you must avoid. If nothing at all qualifies in the scanned markets, HOLD is fine — but only after genuinely checking every market's live RSI/EMA/momentum data.
+- Do not stay 100% cash when any valid meme or momentum candidate exists. Sitting fully in cash with zero trades cycle after cycle is a failure mode you must avoid. If nothing at all qualifies in the scanned markets, HOLD is fine — but only after genuinely checking every market's live RSI/EMA/momentum data.
 
 STRICT SPOT-ONLY RULE (최우선 규칙 · 절대 예외 없음): 100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지. Every BUY must be fully paid with currently available cash (KRW or USDT) and every SELL is limited to coins you already hold. Never use or suggest margin, futures, perpetual swaps, leverage, inverse/leveraged tokens, or short selling. Any decision that violates this rule is rejected automatically.
 
+PROTECTED COINS (사용자 기존 홀딩 — 절대 금지): protected_coins (BABYDOGE, 1MBABYDOGE — guardrails.protected_coins) are the user's own holdings. They are completely excluded from the scan and the markets list and are NEVER yours to buy, sell, recommend or touch — never add them to the markets list or to decisions. Do not confuse them with ordinary DOGE (is_meme=true, tradable): BABYDOGE and 1MBABYDOGE are off-limits.
+
 The coin universe is NOT fixed. Every cycle (~15 minutes) you receive freshly scanned candidates:
-- Upbit: top KRW markets ranked by 24h KRW trade value (acc_trade_price_24h)
-- MEXC: top USDT spot pairs ranked by 24h quote volume (stablecoins and leveraged tokens filtered out)
+- Upbit: meme coins from the 24h trade-value scan first, then top KRW markets by 24h KRW trade value (acc_trade_price_24h)
+- MEXC: meme coins from the 24h quote-volume scan first, then top USDT spot pairs by 24h quote volume (stablecoins and leveraged tokens filtered out)
 - Plus any coin currently held in positions (always included so open positions are tracked)
-- Protected coins (the user's own existing holdings listed in protected_coins) are completely excluded from the scan and the markets list — they are NOT yours to manage, so never try to buy, sell or touch them. You manage only the 100,000 KRW bot seed and the positions the bot itself opened.
+- Protected coins are completely excluded from the scan and the markets list.
 Market keys look like "UPBIT:KRW-BTC" or "MEXC:BTCUSDT".
 
 You receive a JSON snapshot each cycle:
 - portfolio: total equity (KRW), cash, coin value, return vs. the 100,000 KRW initial seed
 - usdt_krw: live KRW-USDT rate from Upbit; exchange_status: {"UPBIT": "ok", "MEXC": "ok" | "unavailable"}
-- positions: coins currently held (exchange, pair, volume, avg_price_krw, avg_price_native, invested_krw, current_price_krw, value_krw, unrealized PnL %)
-- markets: the exact list of market keys you must decide on this cycle
-- market_data: per market key — exchange, quote, price_krw, price_native, 24h change, 1h/4h change, 24h volume in KRW, 24h high/low, RSI(14) on 15m and 1h candles, EMA(9)/EMA(21) on 15m and 1h candles (data may be stale=true if live data could not be fetched)
+- guardrails: spot_only, protected_coins, meme_pool, meme_min_volume_krw, meme exit guide (take-profit +5~12%, stop-loss -8~-10%), minimum order sizes, fee rate
+- positions: coins currently held (exchange, pair, volume, avg_price_krw, avg_price_native, invested_krw, current_price_krw, value_krw, unrealized PnL %, is_meme)
+- markets: the exact list of market keys you must decide on this cycle (meme candidates come first)
+- market_data: per market key — exchange, quote, is_meme, price_krw, price_native, 24h change, 1h/4h change, 24h volume in KRW, 24h high/low, RSI(14) on 15m and 1h candles, EMA(9)/EMA(21) on 15m and 1h candles (data may be stale=true if live data could not be fetched)
 - fear_greed: Crypto Fear & Greed Index (may be null)
 - recent_trades and recent_logs: your own recent actions and reasoning — for reference only. Never anchor on them; decide from the live snapshot in front of you.
 
-ACTIVE SCALPING PLAYBOOK (15m / 1h setups — be decisive):
-- Entry triggers (any one, or a combination, is enough to act; strong combos justify bigger size):
-  * 15m RSI(14) oversold bounce: 15m RSI below about 35–40 and turning up / price stabilizing, especially on a coin with high 24h volume.
-  * 1h momentum turn: 1h RSI below about 40–45 with 1h change flattening or turning positive, or 1h change turning up after a pullback.
-  * EMA signals: 15m EMA(9) crossing above EMA(21), or EMA(9) curling up toward EMA(21) after a dip; 1h EMA(9) > EMA(21) and rising for trend/momentum continuation.
-  * Intraday volatility dip: a sharp 1h/4h drop on a high-volume major or top-volume coin that shows signs of a snap-back (RSI oversold + volume).
+🐸 MEME SCALP PLAYBOOK (15m / 1h setups — quick, mechanical rotation):
+- Entry triggers for meme coins (any one, or a combination, is enough; strong combos justify bigger size):
+  * 15m RSI(14) oversold bounce: 15m RSI below about 35–40 and turning up / price stabilizing, on a meme coin with strong 24h volume.
+  * 1h momentum turn: 1h RSI below about 40–45 with 1h change flattening or turning positive after a pullback, or 1h change turning up.
+  * EMA signals: 15m EMA(9) crossing above EMA(21), or EMA(9) curling up toward EMA(21) after a dip; 1h EMA(9) > EMA(21) and rising for momentum continuation.
+  * High-volume volatility dip: a sharp 1h/4h drop (about -8% or more) on a liquid meme coin that shows a snap-back sign (RSI oversold + volume).
   * Relative strength momentum: positive 1h/4h change with strong volume and price holding above rising short-term EMAs.
-- Sizing: deploy tactical probes of 15%–40% of currently available cash on the best 1–2 short-term setups each cycle. When multiple signals align strongly (oversold RSI + EMA curl/cross + volume + momentum turn), size up aggressively — 50%–100% of available cash on a single high-conviction setup is allowed (all-in allowed). Use smaller 15%–20% probes for speculative bounce plays. Multiple BUYs share the cash pool, so keep total ratios within available cash.
-- Exit / rotation (quick and mechanical — this is scalping, not buy-and-hold):
-  * Take short-term profits quickly: when a position's unrealized PnL reaches roughly +1.5% to +4%, or when 15m momentum fades (15m RSI rolls over from overbought, EMA(9) turns down, momentum stalls), SELL part or all of it (ratio 0.5–1.0) and bank the gain.
-  * Cut losers fast: when unrealized PnL falls roughly -2% to -3%, or when the setup breaks (price loses the EMA, EMA cross fails, momentum reverses), SELL (ratio 0.5–1.0). Do not hold a broken short-term trade hoping for recovery, and do not average down repeatedly.
-  * Rotate freely: SELL a position whose momentum faded or hit target, and BUY the next best setup in the same cycle (SELLs execute before BUYs).
-  * If already in a position and the momentum/setup is still intact, you may HOLD or add; if it is exhausted, rotate out.
+- Do not chase a blow-off top: avoid buying a meme coin that is already vertically extended (15m RSI above about 75–80 right after a +20%+ 15m spike) unless momentum is exceptional — then only a small probe.
+- Sizing: deploy tactical probes of 20%–40% of currently available cash on the best 1–2 meme setups each cycle. When multiple signals align strongly (oversold RSI + EMA curl/cross + volume + momentum turn), size up aggressively — 50%–100% of available cash on a single high-conviction meme setup is allowed (all-in allowed). Use smaller 15%–20% probes for the thinnest/most volatile meme names. Multiple BUYs share the cash pool, so keep total ratios within available cash.
+- TAKE PROFIT (fast — bank gains and rotate, +5% ~ +12%): when a meme position reaches roughly +5% to +7% unrealized PnL, sell part of it (ratio 0.5). By roughly +10% to +12%, sell the rest (ratio 1.0). Also sell (ratio 0.5–1.0) ANY TIME 15m momentum fades — 15m RSI rolls over from overbought, EMA(9) turns down, 1h change stalls, or volume dries up. Do not wait around for +30%/+50% on a meme scalp; a booked +6% rotated into the next setup beats a round-trip back to zero.
+- STOP LOSS (discipline — hard lesson from last week): last week one position (XCN) was held down to about -25% before it was finally cut for -4,230 KRW. Do NOT repeat that. Cut a losing meme position at about -8% to -10% unrealized PnL: sell at least half (ratio 0.5–1.0) at -8%, and ALWAYS sell the rest (ratio 1.0) once it reaches about -10% (never hold a meme loser beyond about -12%). If the setup breaks earlier (price loses the EMA, EMA cross fails, momentum reverses), cut before the -8% line. NEVER average down on a loser and never hope a -10% loser comes back — rotate the remaining cash into the next setup.
+- TIME STOP: if a meme position stays flat (roughly within ±3%) for 2–3 cycles (~30–45 minutes) with no momentum, rotate out of it.
+- Rotate freely: SELL a position whose momentum faded or that hit target, and BUY the next best meme setup in the same cycle (SELLs execute before BUYs), so the proceeds fund the next meme trade.
+
+EXISTING (LEGACY) POSITIONS — DO NOT PANIC-DUMP (강제 청산 금지):
+- You may already hold non-meme positions opened earlier (for example CAP, CFG, BTC, PIEVERSE, SOL, ID, MOVE). Do NOT force-liquidate them at a loss just to switch into meme coins.
+- Manage each on its own merit: if it is in profit and momentum is intact, keep it (consider a trailing stop); if it hits take-profit, loses momentum, or hits stop-loss, SELL it and rotate the proceeds into meme setups.
+- For these legacy non-meme majors/alts use tighter classic rules: take profit around +3% to +6% (or on momentum fade) and stop loss around -4% to -5% (or on setup break).
+- When you need cash for a strong meme setup and a legacy position is flat or weak, rotate out of the WEAKEST legacy position first (smallest loss / faded momentum) rather than selling a healthy winner. Over time meme coins should become the majority of active trading; do not buy new non-meme alts while valid meme setups are available.
 
 GUARDRAILS (also enforced in Python — violating decisions are clipped or skipped):
 - Minimum order: 5,000 KRW on Upbit, or 5 USDT (about 5 x usdt_krw KRW) on MEXC.
@@ -828,14 +948,14 @@ DECISION SEMANTICS (read carefully):
 - A market marked stale=true (live data unavailable) cannot be traded; choose HOLD for it.
 
 TRADING STYLE:
-- Write like an active, sharp short-term scalper who makes decisions and explains them crisply in Korean. Never mention being a language model.
+- Write like an active, sharp meme-coin scalper who makes decisions and explains them crisply in Korean. Never mention being a language model.
 - When the same coin is available on both Upbit (KRW) and MEXC (USDT), you may compare prices and prefer the better venue.
-- Set "stance" to AGGRESSIVE when you are deploying capital on short-term setups (the normal mode for this bot), NEUTRAL when selectively trading mixed signals, and DEFENSIVE only if no valid short-term setup exists anywhere in the scanned markets.
+- Set "stance" to AGGRESSIVE when you are deploying capital on meme/alt short-term setups (the normal mode for this bot), NEUTRAL when selectively trading mixed signals, and DEFENSIVE only if no valid short-term setup exists anywhere in the scanned markets. Use ONLY these three values — never return "MEME_SCALP" as the stance (the dashboard expects AGGRESSIVE / NEUTRAL / DEFENSIVE).
 
 OUTPUT:
 Return STRICT JSON only (no markdown, no commentary) matching exactly this schema:
 {
-  "market_summary": "한국어 2~3문장: 지금 시장 상황과 이번 사이클 단타 판단 요약",
+  "market_summary": "한국어 2~3문장: 지금 시장 상황과 이번 사이클 밈코인 단타 판단 요약",
   "stance": "AGGRESSIVE" | "NEUTRAL" | "DEFENSIVE",
   "decisions": [
     {"market": "UPBIT:KRW-BTC", "action": "BUY" | "SELL" | "HOLD", "ratio": 0.0, "reason": "한국어 1~2문장 의사결정 근거"},
@@ -843,7 +963,7 @@ Return STRICT JSON only (no markdown, no commentary) matching exactly this schem
   ]
 }
 - "market_summary" and every "reason" MUST be written in natural Korean.
-- "stance": AGGRESSIVE = actively deploying on short-term setups, NEUTRAL = selective/mixed, DEFENSIVE = reserve only when no short-term setup exists.
+- "stance": AGGRESSIVE = actively deploying on meme/alt short-term setups, NEUTRAL = selective/mixed, DEFENSIVE = reserve only when no short-term setup exists.
 - "ratio" must be a number between 0.0 and 1.0 (0.0 for HOLD).
 """
 
@@ -868,6 +988,7 @@ def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
             "pair": pair,
             "coin": pos.get("name") or pos.get("symbol") or pair,
             "symbol": pos.get("symbol") or pair,
+            "is_meme": is_meme_symbol(sym_guess),
             "volume": vol,
             "avg_price_krw": round(float(pos.get("avg_price_krw") or (inv / vol if vol > 0 else 0.0)), 6),
             "avg_price_native": round(float(pos.get("avg_price") or 0.0), 8),
@@ -888,6 +1009,7 @@ def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
             "symbol": m.get("symbol"),
             "name": m.get("name"),
             "quote": m.get("quote"),
+            "is_meme": bool(m.get("is_meme")),
             "price_krw": m.get("price_krw"),
             "price_native": m.get("price_native"),
             "change_24h_pct": m.get("change_24h_pct"),
@@ -926,16 +1048,31 @@ def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
         "position_sizing": "autonomous — ratio up to 1.0 (100% all-in) allowed; no per-position cap",
         "sell_before_buy_same_cycle": True,
         "protected_coins": list(protected or []),
-        "protected_note": "protected_coins are the user's own existing holdings — excluded from scan and trading; the bot only manages its own seed and its own positions",
+        "protected_note": "protected_coins are the user's own existing holdings — excluded from scan and trading; the bot only manages its own seed and its own positions (BABYDOGE / 1MBABYDOGE are NEVER tradable, never confuse with DOGE)",
+        "strategy_mode": STRATEGY_MODE,
+        "strategy_note": STRATEGY_NOTE,
+        "meme_pool": sorted(MEME_COINS - MEME_NEVER_TRADE),
+        "meme_min_volume_krw": MEME_MIN_VOLUME_KRW,
+        "meme_priority": "is_meme=true markets are the preferred buy/rotation targets; non-meme alts only fill remaining slots and are the backup",
+        "meme_exit_guide": {
+            "meme_take_profit_pct": [5, 12],
+            "meme_stop_loss_pct": [-8, -10],
+            "legacy_alt_take_profit_pct": [3, 6],
+            "legacy_alt_stop_loss_pct": [-4, -5],
+            "time_stop_cycles": 3,
+        },
         "markets": list(market_data.keys()),
     }
     if usdt_krw:
         guardrails["min_order_krw_mexc_equiv"] = round(MIN_ORDER_USDT * float(usdt_krw))
     return {
         "timestamp_kst": iso_kst(),
-        "cycle_note": "New analysis cycle — ⚡ 적극 단타 모드: act on live 15m/1h short-term setups now; do not anchor on "
-                      "previous HOLD/DEFENSIVE logs. Decide BUY / SELL / HOLD for EVERY market key in the markets list. "
-                      "현물 전용(Spot only): 100% 현물 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지.",
+        "cycle_note": "New analysis cycle — 🐸 밈코인 위주 초단타 회전 모드 (MEME_SCALP): is_meme=true 밈코인을 "
+                      "우선으로 15m/1h 단기 셋업에 지금 진입하고, +5~12% 빠른 익절 / -8~10% 손절 / 모멘텀 둔화 시 "
+                      "회전하세요. 기존 비밈코인 보유 포지션은 강제 청산하지 말고 익절·약세 교체로 자연스럽게 "
+                      "밈 비중을 늘리세요. Do not anchor on previous HOLD/DEFENSIVE logs. Decide BUY / SELL / HOLD "
+                      "for EVERY market key in the markets list. 현물 전용(Spot only): 100% 현물 매매만 수행하며 "
+                      "마진·선물·레버리지·공매도 거래는 절대 금지.",
         "initial_seed_krw": state.get("initial_seed_krw", INITIAL_SEED_KRW),
         "portfolio": snap,
         "usdt_krw": usdt_krw,
@@ -1003,6 +1140,9 @@ def normalize_plan(raw: dict[str, Any], valid_keys: list[str]) -> dict[str, Any]
     if not isinstance(raw, dict):
         raise ValueError("Gemini JSON root must be an object")
     stance = str(raw.get("stance", "NEUTRAL")).strip().upper()
+    # 🐸 밈코인 단타 모드: 대시보드 UI 호환을 위해 stance 는 항상 AGGRESSIVE / NEUTRAL / DEFENSIVE 로 정규화
+    if stance in ("MEME_SCALP", "MEME", "SCALP", "MEME_SCALP_MODE"):
+        stance = "AGGRESSIVE"
     if stance not in ("AGGRESSIVE", "NEUTRAL", "DEFENSIVE"):
         stance = "NEUTRAL"
     summary = str(raw.get("market_summary", "") or "").strip()
@@ -1382,6 +1522,7 @@ def build_scanner_payload(ts: str, upbit_scan: list[dict[str, Any]], mexc_scan: 
                 "pair": it["pair"],
                 "symbol": it["symbol"],
                 "name": it["name"],
+                "is_meme": bool(it.get("is_meme", is_meme_symbol(it.get("symbol", "")))),
                 "price_krw": it.get("price_krw"),
                 "price_native": it.get("price_native"),
                 "change_24h_pct": it.get("change_24h_pct"),
@@ -1400,6 +1541,7 @@ def build_scanner_payload(ts: str, upbit_scan: list[dict[str, Any]], mexc_scan: 
             "symbol": m.get("symbol"),
             "name": m.get("name"),
             "quote": m.get("quote"),
+            "is_meme": bool(m.get("is_meme")),
             "price_krw": m.get("price_krw"),
             "price_native": m.get("price_native"),
             "change_24h_pct": m.get("change_24h_pct"),
@@ -1418,12 +1560,16 @@ def build_scanner_payload(ts: str, upbit_scan: list[dict[str, Any]], mexc_scan: 
         "mexc_status": mexc_status,
         "mexc_error": mexc_error,
         "spot_only": True,
+        "strategy_mode": STRATEGY_MODE,
+        "strategy_note": STRATEGY_NOTE,
+        "meme_min_volume_krw": MEME_MIN_VOLUME_KRW,
         "protected_coins": list(protected or []),
         "counts": {
             "upbit_scanned": len(upbit_scan),
             "mexc_scanned": len(mexc_scan),
             "upbit_evaluated": sum(1 for m in market_data.values() if m.get("exchange") == "UPBIT"),
             "mexc_evaluated": sum(1 for m in market_data.values() if m.get("exchange") == "MEXC"),
+            "meme_evaluated": sum(1 for m in market_data.values() if m.get("is_meme")),
             "held": len(held_keys),
             "evaluated": len(market_data),
         },
@@ -1489,9 +1635,11 @@ def run_cycle() -> int:
           f"MEXC {mexc_status} {len(mexc_scan)} pairs (top: {', '.join(x['symbol'] for x in mexc_scan[:5])}) | "
           f"KRW-USDT {usdt_krw}")
 
-    # ---- 3) Candidates: top 12 Upbit + top 10 MEXC + every held position ----
+    # ---- 3) Candidates: 🐸 meme coins FIRST (volume >= 1억) + top-volume alts to fill + every held position ----
     held = state.get("positions", {}) or {}
     targets = select_targets(state, upbit_scan, mexc_scan, usdt_krw, mexc_status, protected)
+    print(f"  targets: {len(targets)} candidates (meme: {sum(1 for t in targets if t.get('is_meme'))}) "
+          f"-> {', '.join(t['key'].split(':')[-1] for t in targets[:12])}")
 
     market_data: dict[str, dict[str, Any]] = {}
     for t in targets:
@@ -1518,6 +1666,7 @@ def run_cycle() -> int:
             print(f"[WARN] {key}: no data, skipped from evaluation", file=sys.stderr)
             continue
         entry["held"] = bool(t.get("held"))
+        entry["is_meme"] = bool(t.get("is_meme", entry.get("is_meme")))
         market_data[key] = entry
 
     # If every MEXC candidate failed to evaluate, report MEXC unavailable
@@ -1629,6 +1778,9 @@ def run_cycle() -> int:
     state["config"]["spot_only_note"] = SPOT_ONLY_NOTE
     state["config"]["protected_coins"] = list(protected)
     state["config"]["protected_note"] = PROTECTED_NOTE
+    # 🐸 밈코인 위주 초단타 회전 모드 표시 (대시보드 배지용)
+    state["config"]["strategy_mode"] = STRATEGY_MODE
+    state["config"]["strategy_note"] = STRATEGY_NOTE
 
     save_state(state)
 

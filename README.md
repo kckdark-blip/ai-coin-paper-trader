@@ -4,7 +4,7 @@
 
 > 💎 **현물 전용 (Spot only)** — 100% 현물(Spot) 매매만 수행하며 **마진·선물·레버리지·공매도 거래는 절대 금지**입니다 (`config.spot_only: true`, 항상 강제).
 >
-> ⚡ **적극 단타 모드 (Active Short-Term Spot)** — 15분·1시간봉 단기 셋업(과매도 RSI 반등, 1h 모멘텀 전환, EMA9/EMA21 교차·컬, 고거래량 변동성 딥)을 놓치지 않고 매 사이클 가용 현금의 15~40% 전술 프로브(신호 정렬 시 50~100%까지)로 적극 진입하고, +1.5~4% 단기 익절 / -2~3% 손절 / 모멘텀 소멸 시 빠른 회전매매를 합니다. 과거 `HOLD`·`DEFENSIVE` 판단에 억매이지 않고 매 사이클 라이브 지표를 새로 평가합니다.
+> 🐸 **밈코인 단타 모드 (MEME_SCALP · 밈코인 위주 초단타 회전)** — 24h 거래대금 1억 원 이상 밈코인을 **후보 최상단에 우선 편성**해(Upbit 최대 10개 + MEXC 최대 6개, `is_meme: true`) 15분·1시간봉 단기 셋업으로 빠르게 회전합니다. **빠른 익절 +5~12%**(모멘텀 둔화 시 즉시 차익 실현) · **규율 있는 손절 -8~10%**(XCN −25% 물타기 손절 교훈 반영, 절대 물타기 금지) · 2~3사이클 무반응 시 시간손절. 기존 비밈코인 보유 포지션(CAP·CFG·BTC·PIEVERSE·SOL 등)은 **강제 청산하지 않고** 자연스러운 익절·약세 교체로 밈코인 비중을 늘립니다. `stance`는 대시보드 호환을 위해 기존 `AGGRESSIVE`/`NEUTRAL`/`DEFENSIVE`를 유지합니다.
 
 - 🌐 라이브 대시보드: <https://kckdark-blip.github.io/ai-coin-paper-trader/>
 - ⚙️ 자동 실행: GitHub Actions (`*/15 * * * *`, 매시 0·15·30·45분, UTC = KST 동일)
@@ -14,7 +14,7 @@
 | 항목 | v1 | **v2** |
 |---|---|---|
 | 초기 시드 | 1,000,000 KRW | **100,000 KRW (10만 원)** |
-| 종목 선정 | 고정 5종목 | **자율 스캔**: Upbit 24h 거래대금 상위 20 + MEXC 24h 거래량 상위 15 (+ 보유 종목 전부) 중 상위 12 + 10개 평가 |
+| 종목 선정 | 고정 5종목 | **자율 스캔 + 🐸 밈코인 우선**: Upbit 24h 거래대금 상위 20 + MEXC 24h 거래량 상위 15 (+ 보유 종목 전부)에서 **밈코인을 먼저** 뽑고(Upbit 최대 10 + MEXC 최대 6) 남는 슬롯을 상위 알트로 채워 Upbit 14 + MEXC 10개 평가 |
 | 거래소 | Upbit (KRW) | **Upbit (KRW) + MEXC (USDT)** — Upbit `KRW-USDT` 환율로 KRW 통합 회계 |
 | 비중 제한 | 단일 종목 최대 35% | **제한 없음** — Gemini가 분할 매수부터 100% 몰빵까지 자율 결정 |
 | 보호 종목 | 없음 | **`config.protected_coins`** — 사용자가 기존에 홀딩 중인 코인은 스캔·매매·매도 완전 제외 |
@@ -27,7 +27,7 @@
    - **MEXC**: `GET /api/v3/ticker/24hr` 로 전체 USDT 페어를 받아 24h quote volume 상위 **15개**를 스캔합니다.
    - **필터링**: 스테이블코인(USDT·USDC·USDS·DAI·FDUSD·PYUSD 등), 레버리지 토큰(3L/3S/5L/5S/…UP/DOWN), **보호 종목(`protected_coins`)** 은 스캔에서 제외됩니다.
    - **보유 종목은 항상 포함**: `positions`에 있는 코인은 상위 목록에서 밀려나도 항상 후보에 들어가 추적됩니다.
-   - **평가 후보**: Upbit 상위 12 + MEXC 상위 10 + 보유 종목. 각 후보의 **15분봉·1시간봉 200개**를 받아 `RSI(14)`, `EMA(9)`, `EMA(21)`, 1시간·4시간 변동률을 계산합니다. (MEXC klines interval은 `15m` / `60m`)
+   - **평가 후보 (🐸 밈코인 우선)**: ① `MEME_COINS` 밈코인 풀(DOGE·SHIB·PEPE·TRUMP·NOT·PENGU·MEME2·PUMP·TOSHI·ANIME·BONK·WIF·WOJAK 등, `BABYDOGE`/`1MBABYDOGE`는 풀에서도 하드 제외) 중 24h 거래대금 **1억 원 이상**인 종목을 거래대금 순으로 Upbit 최대 10개 + MEXC 최대 6개(같은 심볼 중복 제외) → ② 남는 슬롯은 거래대금 상위 비밈코인 알트로 보완(Upbit 14 / MEXC 10 슬롯) → ③ 보유 종목 전부. 각 후보는 `is_meme: true|false`로 표시되고 `market_data`·컨텍스트·스캐너에 전달됩니다. 각 후보의 **15분봉·1시간봉 200개**를 받아 `RSI(14)`, `EMA(9)`, `EMA(21)`, 1시간·4시간 변동률을 계산합니다. (MEXC klines interval은 `15m` / `60m`)
    - Upbit 공개 API는 키가 필요 없습니다. 공포탐욕지수(alternative.me)는 실패해도 무시하고 진행합니다.
 
 2. **환율 & MEXC 장애 대응**
@@ -38,7 +38,7 @@
    - 포트폴리오·환율·거래소 상태·후보별 지표·보유 포지션·최근 매매/일지를 JSON으로 주고 JSON 판단을 받습니다.
    - 출력: `market_summary` (한국어 2~3문장), `stance` (`AGGRESSIVE`/`NEUTRAL`/`DEFENSIVE`), 후보별 `decisions` (`BUY`/`SELL`/`HOLD`, `ratio` 0.0~1.0, 한국어 `reason`).
    - `BUY`의 `ratio` = 가용 현금 중 사용 비율 (**1.0 = 전액 몰빵**), `SELL`의 `ratio` = 보유 수량 중 매도 비율 (1.0 = 전량 매도). 같은 사이클에서는 **SELL이 먼저 체결**되어 회전 매매(팔고 바로 사기)가 가능합니다.
-   - **⚡ 적극 단타 모드**: 시스템 프롬프트가 15분/1시간 단기 셋업 중심의 액티브 스캘퍼로 동작하도록 지시합니다. 극단적 공포(Fear & Greed)도 진입 금지 사유가 아니며, 단기 후보가 있으면 100% 현금 관망 대신 15~40% 전술 프로브(고확신 시 50~100%)로 진입하고 +1.5~4% 익절·-2~3% 손절·모멘텀 둔화 시 회전매매를 지시합니다. 매 사이클 라이브 지표만 새로 평가하고 이전 `HOLD`/`DEFENSIVE` 로그에 억매이지 않습니다.
+   - **🐸 밈코인 단타 모드 (`config.strategy_mode: "MEME_SCALP"`)**: 시스템 프롬프트가 밈코인 위주 초단타 회전 트레이더로 동작하도록 지시합니다. `is_meme=true` 후보 중 15분/1시간 단기 셋업(과매도 RSI 반등, 1h 모멘텀 전환, EMA9/EMA21 교차·컬, 고거래량 변동성 딥)에 가용 현금의 20~40%(고확신 시 50~100%)로 진입하고, **+5~12% 빠른 익절 / -8~10% 손절 / 모멘텀 둔화·2~3사이클 정체 시 회전**을 지시합니다. 기존 비밈코인 보유 포지션은 강제 청산하지 않고 익절·약세 교체로 자연스럽게 밈 비중을 늘립니다. 매 사이클 라이브 지표만 새로 평가하고 이전 `HOLD`/`DEFENSIVE` 로그에 억매이지 않습니다. (`stance`는 UI 호환을 위해 `AGGRESSIVE`/`NEUTRAL`/`DEFENSIVE` 유지 — 모델이 `MEME_SCALP`을 반환해도 `AGGRESSIVE`로 정규화)
 
 4. **Python 가드레일** (핵심 안전장치만 유지, 비중 상한 없음)
    - 최소 주문: Upbit **5,000 KRW**, MEXC **5 USDT**(환율 환산, ≈6,800원)
@@ -49,7 +49,7 @@
    - **보호 종목 하드 가드**: `protected_coins`에 걸린 시장은 실행 단계에서도 무조건 `SKIPPED (보호 종목)`
 
 5. **기록 & 대시보드**
-   - `data/state.json`: `positions`/`trades`/`logs`/`equity_history`, `market`(통합 키 스냅샷), `scanner`(이번 사이클 스캔 상위 + 평가 후보), `usdt_krw`, `mexc_status`, `config.spot_only`, `config.protected_coins`
+   - `data/state.json`: `positions`/`trades`/`logs`/`equity_history`, `market`(통합 키 스냅샷), `scanner`(이번 사이클 스캔 상위 + 평가 후보 + `is_meme`·`strategy_mode`), `usdt_krw`, `mexc_status`, `config.spot_only`, `config.protected_coins`, `config.strategy_mode`
    - 마켓/포지션 키는 `"UPBIT:KRW-BTC"`, `"MEXC:BTCUSDT"` 형식이며 거래·로그에 `exchange`(`UPBIT`/`MEXC`)가 기록됩니다.
    - `trades` 최근 200건 · `logs` 최근 100건 · `equity_history` 최근 500건 (KST 타임스탬프)
 
