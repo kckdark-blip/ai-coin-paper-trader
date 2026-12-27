@@ -903,7 +903,7 @@ Market keys look like "UPBIT:KRW-BTC" or "MEXC:BTCUSDT".
 You receive a JSON snapshot each cycle:
 - portfolio: total equity (KRW), cash, coin value, return vs. the 100,000 KRW initial seed
 - usdt_krw: live KRW-USDT rate from Upbit; exchange_status: {"UPBIT": "ok", "MEXC": "ok" | "unavailable"}
-- guardrails: spot_only, protected_coins, meme_pool, meme_min_volume_krw, meme exit guide (take-profit +5~12%, stop-loss -8~-10%), minimum order sizes, fee rate
+- guardrails: spot_only, protected_coins, meme_pool, meme_min_volume_krw, meme exit guide (take-profit +5~12%, stop-loss -8~-10%), minimum order sizes, cash_krw_now / min_buy_ratio_upbit_now / min_buy_ratio_mexc_now / mexc_buy_possible_now, fee rate
 - positions: coins currently held (exchange, pair, volume, avg_price_krw, avg_price_native, invested_krw, current_price_krw, value_krw, unrealized PnL %, is_meme)
 - markets: the exact list of market keys you must decide on this cycle (meme candidates come first)
 - market_data: per market key — exchange, quote, is_meme, price_krw, price_native, 24h change, 1h/4h change, 24h volume in KRW, 24h high/low, RSI(14) on 15m and 1h candles, EMA(9)/EMA(21) on 15m and 1h candles (data may be stale=true if live data could not be fetched)
@@ -932,6 +932,7 @@ EXISTING (LEGACY) POSITIONS — DO NOT PANIC-DUMP (강제 청산 금지):
 
 GUARDRAILS (also enforced in Python — violating decisions are clipped or skipped):
 - Minimum order: 5,000 KRW on Upbit, or 5 USDT (about 5 x usdt_krw KRW) on MEXC.
+- SMALL-CASH RULE: a BUY whose ratio spends less than the minimum order is SKIPPED. Check guardrails.cash_krw_now, min_buy_ratio_upbit_now, min_buy_ratio_mexc_now and mexc_buy_possible_now: when cash is small, either use a ratio AT OR ABOVE the minimum ratio (e.g. all-in 0.8–1.0), or SELL a faded/weak legacy position first so its proceeds fund the meme BUY in the same cycle (SELLs execute before BUYs). If mexc_buy_possible_now is false, MEXC BUYs cannot execute this cycle — do not waste decisions on them.
 - 0.05% fee is charged on every BUY and SELL.
 - **100% 현물(Spot) 매매만 수행하며 마진·선물·레버리지·공매도 거래는 절대 금지.** No margin, no futures, no leverage, no shorting. You can only hold KRW cash or spot coins bought with available cash on either exchange.
 - There is NO per-position cap. Position sizing is fully yours: from tiny probes to a 100% all-in ("몰빵") on a single high-conviction idea.
@@ -1065,6 +1066,16 @@ def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
     }
     if usdt_krw:
         guardrails["min_order_krw_mexc_equiv"] = round(MIN_ORDER_USDT * float(usdt_krw))
+    # 현재 현금으로 최소 주문을 넘기려면 BUY ratio 가 얼마 이상이어야 하는지 (소액 현금 회전 참고용)
+    cash_now = float(state.get("cash_krw", 0.0) or 0.0)
+    guardrails["cash_krw_now"] = round(cash_now, 2)
+    guardrails["min_buy_ratio_upbit_now"] = (
+        round(MIN_ORDER_KRW / cash_now, 3) if cash_now >= MIN_ORDER_KRW else None)
+    if usdt_krw:
+        min_mexc_krw = round(MIN_ORDER_USDT * float(usdt_krw), 2)
+        guardrails["mexc_buy_possible_now"] = cash_now >= min_mexc_krw
+        guardrails["min_buy_ratio_mexc_now"] = (
+            round(min_mexc_krw / cash_now, 3) if cash_now >= min_mexc_krw else None)
     return {
         "timestamp_kst": iso_kst(),
         "cycle_note": "New analysis cycle — 🐸 밈코인 위주 초단타 회전 모드 (MEME_SCALP): is_meme=true 밈코인을 "
