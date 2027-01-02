@@ -34,12 +34,13 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -54,11 +55,33 @@ KST = ZoneInfo("Asia/Seoul")
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 STATE_PATH = DATA_DIR / "state.json"
+LESSONS_PATH = DATA_DIR / "lessons.json"
 
 INITIAL_SEED_KRW = 100_000      # v2: 10만 원 시드
 FEE_RATE = 0.0005               # 0.05% taker fee (Upbit KRW / MEXC USDT spot standard)
 MIN_ORDER_KRW = 5_000           # Minimum order on Upbit (KRW)
 MIN_ORDER_USDT = 5.0            # Minimum order on MEXC (~5 USDT)
+
+# ----------------------------------------------------------------------------
+# Live rule protection (Python rules — API cost 0, run on every tick / cycle)
+# ----------------------------------------------------------------------------
+TRAILING_ARM_PCT = 3.0                  # 트레일링 스탑 발동 준비: 고점이 평단 대비 +3% 이상 도달한 이력
+TRAILING_STOP_PCT = 2.0                 # 고점 대비 -2% 이탈 시 즉시 전량 익절
+STOP_LOSS_COOLDOWN_SEC = 6 * 3600       # 손절 청산 종목 6시간 신규 진입 차단
+DAILY_MAX_LOSS_PCT = 5.0                # KST 당일 시작 총자산 대비 -5% → 신규 매수 중단 (매도는 정상)
+LESSON_MAX = 15                         # AI 오답노트 최근 보관 건수
+LESSON_PROMPT_COUNT = 10                # Gemini 프롬프트에 주입할 최근 오답노트 건수
+RULE_STOP_LOSS_MEME_PCT = -10.0         # 밈 포지션 룰 손절 하드 플로어
+RULE_STOP_LOSS_LEGACY_PCT = -5.0        # 일반 포지션 룰 손절 하드 플로어
+RULE_TAKE_PROFIT_MEME_PCT = 12.0        # 밈 포지션 룰 익절 상한
+RULE_TAKE_PROFIT_LEGACY_PCT = 6.0       # 일반 포지션 룰 익절 상한
+
+# S22 실시간 감시 모드 (--watch) 기본값 — 환경변수로 조절 가능
+WATCH_DEFAULT_INTERVAL_SEC = 300        # 기본 5분 감시 주기
+WATCH_AI_COOLDOWN_SEC = 1800            # 정기 Gemini 호출 간격 (기본 30분)
+WATCH_MIN_AI_GAP_SEC = 120              # 이벤트성 Gemini 호출 최소 간격
+WATCH_SURGE_PCT = 6.0                   # 24h 변동률 급등락 트리거 (%) 
+WATCH_MOVE_PCT = 3.0                    # 직전 틱 대비 급변 트리거 (%)
 
 # Coins the user already holds outside the bot: NEVER scanned, bought, sold or touched.
 # Edit state.json -> config.protected_coins (e.g. ["BTC", "ETH"] or ["UPBIT:KRW-BTC"])
@@ -311,6 +334,20 @@ def default_state() -> dict[str, Any]:
         "mexc_status": None,      # "ok" | "unavailable"
         "exchange_status": {},
         "fng": None,
+        "lessons": [],           # AI 오답노트 미러 (Actions가 커밋하는 state.json에도 보관 — 최근 15건)
+        "risk": {                # 룰 기반 리스크 관리 상태 (트레일링/쿨다운/서킷브레이커)
+            "daily": {
+                "date": None, "day_start_equity_krw": None, "day_start_at": None,
+                "equity_now_krw": None, "pct_from_start": None, "min_pct": None,
+                "tripped": False, "tripped_at": None, "limit_pct": -DAILY_MAX_LOSS_PCT,
+            },
+            "cooldowns": {},     # SYMBOL -> {at, until, market, reason, pnl_pct}
+        },
+        "watch": {               # S22 실시간 감시 모드 상태
+            "last_tick_at": None, "last_ai_call_at": None, "last_ai_reason": None,
+            "ticks": 0, "last_surge_sig": "", "last_surge_parts": [], "last_prices": {},
+            "last_gate_reason": None,
+        },
         "config": {
             "spot_only": True,                                 # 💎 현물 전용 — 마진·선물·레버리지·공매도 절대 금지
             "spot_only_note": SPOT_ONLY_NOTE,
@@ -354,6 +391,33 @@ def load_state() -> dict[str, Any]:
             # 💎 현물 전용 규칙은 항상 강제 — state.json 에 false 가 적혀 있어도 True 로 덮어쓴다
             cfg["spot_only"] = True
             cfg["spot_only_note"] = SPOT_ONLY_NOTE
+            # 룰 기반 리스크/감시 상태 기본값 (기존 state.json 호환 — 없으면 채워 넣기만 함)
+            risk = state.get("risk")
+            if not isinstance(risk, dict):
+                risk = {}
+                state["risk"] = risk
+            daily = risk.get("daily")
+            if not isinstance(daily, dict):
+                daily = {}
+                risk["daily"] = daily
+            for dk, dv in (("date", None), ("day_start_equity_krw", None), ("day_start_at", None),
+                           ("equity_now_krw", None), ("pct_from_start", None), ("min_pct", None),
+                           ("tripped", False), ("tripped_at", None), ("limit_pct", -DAILY_MAX_LOSS_PCT)):
+                daily.setdefault(dk, dv)
+            if not isinstance(risk.get("cooldowns"), dict):
+                risk["cooldowns"] = {}
+            watch = state.get("watch")
+            if not isinstance(watch, dict):
+                watch = {}
+                state["watch"] = watch
+            for wk, wv in (("last_tick_at", None), ("last_ai_call_at", None), ("last_ai_reason", None),
+                           ("ticks", 0), ("last_surge_sig", ""), ("last_surge_parts", []),
+                           ("last_prices", {}), ("last_gate_reason", None)):
+                watch.setdefault(wk, wv)
+            lessons_state = state.get("lessons")
+            if not isinstance(lessons_state, list):
+                lessons_state = []
+            state["lessons"] = lessons_state[-LESSON_MAX:]
             return state
         except Exception as exc:
             print(f"[WARN] Could not read state.json ({exc}); starting from initial state.",
@@ -367,6 +431,298 @@ def save_state(state: dict[str, Any]) -> None:
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(state, fh, ensure_ascii=False, indent=2)
     tmp.replace(STATE_PATH)
+
+
+# ----------------------------------------------------------------------------
+# Live rule protection helpers (trailing stop · stop-loss cooldown · circuit breaker · dust)
+# ----------------------------------------------------------------------------
+def _env_int(name: str, default: int) -> int:
+    try:
+        raw = os.environ.get(name, "")
+        return int(float(raw)) if raw not in (None, "") else int(default)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        raw = os.environ.get(name, "")
+        return float(raw) if raw not in (None, "") else float(default)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def parse_iso_kst(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=KST)
+        return dt.astimezone(KST)
+    except Exception:
+        return None
+
+
+# ---- stop-loss cooldown (6h) ----
+def _prune_cooldowns(state: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    now = now or now_kst()
+    risk = state.setdefault("risk", {})
+    cooldowns = risk.get("cooldowns")
+    if not isinstance(cooldowns, dict):
+        cooldowns = {}
+        risk["cooldowns"] = cooldowns
+    for sym, info in list(cooldowns.items()):
+        until = parse_iso_kst((info or {}).get("until") if isinstance(info, dict) else None)
+        if until is None or until <= now:
+            cooldowns.pop(sym, None)
+    return cooldowns
+
+
+def active_cooldown(state: dict[str, Any], symbol: str,
+                    now: datetime | None = None) -> dict[str, Any] | None:
+    sym = (symbol or "").upper().strip()
+    if not sym:
+        return None
+    now = now or now_kst()
+    cooldowns = _prune_cooldowns(state, now)
+    info = cooldowns.get(sym)
+    if not isinstance(info, dict):
+        return None
+    until = parse_iso_kst(info.get("until"))
+    if until is None or until <= now:
+        cooldowns.pop(sym, None)
+        return None
+    out = dict(info)
+    out["remaining_sec"] = max(0, int((until - now).total_seconds()))
+    out["remaining_hours"] = round(out["remaining_sec"] / 3600.0, 2)
+    return out
+
+
+def add_stop_loss_cooldown(state: dict[str, Any], symbol: str, market: str,
+                           now: datetime | None, reason: str,
+                           pnl_pct: float | None = None) -> dict[str, Any] | None:
+    now = now or now_kst()
+    sym = (symbol or "").upper().strip()
+    if not sym:
+        return None
+    until = now + timedelta(seconds=STOP_LOSS_COOLDOWN_SEC)
+    risk = state.setdefault("risk", {})
+    cooldowns = risk.setdefault("cooldowns", {})
+    info = {
+        "symbol": sym,
+        "market": market,
+        "at": iso_kst(now),
+        "until": iso_kst(until),
+        "hours": round(STOP_LOSS_COOLDOWN_SEC / 3600.0, 1),
+        "pnl_pct": pnl_pct,
+        "reason": reason,
+    }
+    cooldowns[sym] = info
+    return info
+
+
+# ---- daily max-loss circuit breaker (-5%, KST 자정 리셋) ----
+def update_daily_risk(state: dict[str, Any], equity_krw: float,
+                      now: datetime | None = None) -> dict[str, Any]:
+    now = now or now_kst()
+    risk = state.setdefault("risk", {})
+    daily = risk.get("daily")
+    if not isinstance(daily, dict):
+        daily = {}
+        risk["daily"] = daily
+    today = now.astimezone(KST).strftime("%Y-%m-%d")
+    equity_krw = round(float(equity_krw or 0.0), 2)
+    if daily.get("date") != today or not daily.get("day_start_equity_krw"):
+        # 새 날(KST) 시작 — 그날의 시작 총자산 기준으로 자동 리셋
+        daily.update({
+            "date": today,
+            "day_start_equity_krw": equity_krw,
+            "day_start_at": iso_kst(now),
+            "equity_now_krw": equity_krw,
+            "pct_from_start": 0.0,
+            "min_pct": 0.0,
+            "tripped": False,
+            "tripped_at": None,
+            "limit_pct": -DAILY_MAX_LOSS_PCT,
+        })
+        return daily
+    start = float(daily.get("day_start_equity_krw") or 0.0)
+    pct = round((equity_krw / start - 1.0) * 100.0, 3) if start > 0 else 0.0
+    daily["equity_now_krw"] = equity_krw
+    daily["pct_from_start"] = pct
+    daily["min_pct"] = min(float(daily.get("min_pct") or 0.0), pct)
+    daily["limit_pct"] = -DAILY_MAX_LOSS_PCT
+    if not daily.get("tripped") and pct <= -DAILY_MAX_LOSS_PCT:
+        daily["tripped"] = True
+        daily["tripped_at"] = iso_kst(now)
+    return daily
+
+
+def circuit_breaker_active(state: dict[str, Any], now: datetime | None = None) -> bool:
+    now = now or now_kst()
+    daily = ((state.get("risk") or {}).get("daily") or {})
+    today = now.astimezone(KST).strftime("%Y-%m-%d")
+    return bool(daily.get("tripped")) and daily.get("date") == today
+
+
+# ---- trailing stop / rule exits ----
+def position_pnl_pct(pos: dict[str, Any], price_krw: float) -> float:
+    avg = float(pos.get("avg_price_krw") or 0.0)
+    if avg <= 0 or price_krw <= 0:
+        return 0.0
+    return round((price_krw / avg - 1.0) * 100.0, 2)
+
+
+def update_position_peak(pos: dict[str, Any], price_krw: float,
+                         price_native: float | None = None, ts: str | None = None) -> None:
+    if price_krw <= 0:
+        return
+    peak = float(pos.get("peak_price_krw") or 0.0)
+    if peak <= 0 or price_krw > peak:
+        pos["peak_price_krw"] = round(float(price_krw), 8)
+        if price_native and float(price_native) > 0:
+            pos["peak_price_native"] = round(float(price_native), 8)
+        if ts:
+            pos["peak_at"] = ts
+
+
+def trailing_state(pos: dict[str, Any], price_krw: float) -> dict[str, Any]:
+    avg = float(pos.get("avg_price_krw") or 0.0)
+    peak = float(pos.get("peak_price_krw") or 0.0)
+    if avg <= 0 or peak <= 0 or price_krw <= 0:
+        return {"armed": False, "peak_pnl_pct": None, "drop_from_peak_pct": None}
+    peak_pnl = round((peak / avg - 1.0) * 100.0, 2)
+    drop = round((price_krw / peak - 1.0) * 100.0, 2)
+    return {"armed": peak_pnl >= TRAILING_ARM_PCT, "peak_pnl_pct": peak_pnl, "drop_from_peak_pct": drop}
+
+
+def rule_exit_for_position(pos: dict[str, Any], price_krw: float) -> dict[str, Any] | None:
+    """Pure rule check: stop-loss → trailing stop → take-profit (meme vs legacy thresholds)."""
+    sym = str(pos.get("symbol") or "").upper()
+    meme = is_meme_symbol(sym)
+    pnl = position_pnl_pct(pos, price_krw)
+    sl = RULE_STOP_LOSS_MEME_PCT if meme else RULE_STOP_LOSS_LEGACY_PCT
+    tp = RULE_TAKE_PROFIT_MEME_PCT if meme else RULE_TAKE_PROFIT_LEGACY_PCT
+    if pnl <= sl:
+        return {
+            "rule": "stop_loss", "exit_type": "손절",
+            "reason": f"[룰] 손절 — {'밈' if meme else '일반'} 포지션 {pnl:+.2f}% (기준 {sl:.1f}%) 도달, 전량 청산",
+            "pnl_pct": pnl,
+        }
+    tr = trailing_state(pos, price_krw)
+    if tr["armed"] and tr["drop_from_peak_pct"] is not None and tr["drop_from_peak_pct"] <= -TRAILING_STOP_PCT:
+        return {
+            "rule": "trailing_stop", "exit_type": "트레일링 스탑",
+            "reason": (f"[룰] 트레일링 스탑 — 고점 {tr['peak_pnl_pct']:+.2f}% 도달 후 고점 대비 "
+                       f"{tr['drop_from_peak_pct']:.2f}% 이탈(기준 -{TRAILING_STOP_PCT:.1f}%), 이익 보호 전량 청산"),
+            "pnl_pct": pnl,
+        }
+    if pnl >= tp:
+        return {
+            "rule": "take_profit", "exit_type": "익절",
+            "reason": f"[룰] 익절 — {'밈' if meme else '일반'} 포지션 {pnl:+.2f}% (목표 +{tp:.1f}%) 도달, 전량 청산",
+            "pnl_pct": pnl,
+        }
+    return None
+
+
+# ----------------------------------------------------------------------------
+# AI 오답노트 (lessons.json) — 매도 체결 시마다 1줄 복기, 최근 15건 유지
+# ----------------------------------------------------------------------------
+def default_lessons() -> dict[str, Any]:
+    return {"version": 1, "max": LESSON_MAX, "updated_at": None, "lessons": []}
+
+
+def load_lessons() -> dict[str, Any]:
+    try:
+        if LESSONS_PATH.exists():
+            with open(LESSONS_PATH, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, list):
+                return {"version": 1, "max": LESSON_MAX, "updated_at": None,
+                        "lessons": data[-LESSON_MAX:]}
+            if isinstance(data, dict):
+                rows = data.get("lessons")
+                if not isinstance(rows, list):
+                    rows = []
+                data["lessons"] = rows[-LESSON_MAX:]
+                data.setdefault("version", 1)
+                data["max"] = LESSON_MAX
+                return data
+    except Exception as exc:
+        print(f"[WARN] Could not read lessons.json ({exc}); starting fresh.", file=sys.stderr)
+    return default_lessons()
+
+
+def save_lessons(data: dict[str, Any]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = LESSONS_PATH.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+    tmp.replace(LESSONS_PATH)
+
+
+def build_lesson_line(trade: dict[str, Any], exit_type: str) -> str:
+    sym = trade.get("coin") or trade.get("symbol") or ""
+    pnl_pct = float(trade.get("pnl_pct") or 0.0)
+    pnl_krw = float(trade.get("realized_pnl_krw") or 0.0)
+    if exit_type == "트레일링 스탑":
+        return (f"{sym} 트레일링 스탑 {pnl_pct:+.1f}% ({pnl_krw:+,.0f}원) — 고점 대비 "
+                f"-{TRAILING_STOP_PCT:.0f}% 이탈 규칙으로 수익을 지켰다. 급등 후 되돌림에서 욕심내지 않은 판단 유지.")
+    if exit_type == "손절":
+        return (f"{sym} 손절 {pnl_pct:+.1f}% ({pnl_krw:+,.0f}원) — 진입 근거가 무너지면 손절선에서 지체 없이 정리. "
+                f"물타기·미련 금지, {STOP_LOSS_COOLDOWN_SEC // 3600}시간 재진입 차단.")
+    if exit_type == "익절":
+        return (f"{sym} 익절 {pnl_pct:+.1f}% ({pnl_krw:+,.0f}원) — 목표 구간에서 차익 실현 성공. "
+                f"같은 모멘텀/과매도 반등 셋업은 반복 가능하나 추격 매수는 금지.")
+    return f"{sym} 매도({exit_type}) {pnl_pct:+.1f}% ({pnl_krw:+,.0f}원) — 청산 결과를 복기해 다음 진입에 반영."
+
+
+def lessons_from_state(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """오답노트 rows — state.json 미러 우선, 없으면 data/lessons.json 파일 사용."""
+    rows = state.get("lessons")
+    if isinstance(rows, list) and rows:
+        return rows[-LESSON_MAX:]
+    file_rows = load_lessons().get("lessons") or []
+    return file_rows[-LESSON_MAX:]
+
+
+def record_lesson_from_trade(trade: dict[str, Any], exit_type: str | None = None,
+                             now: datetime | None = None,
+                             state: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    if not isinstance(trade, dict) or trade.get("action") != "SELL":
+        return None
+    now = now or now_kst()
+    if not exit_type:
+        exit_type = trade.get("exit_type") or ("손절" if float(trade.get("realized_pnl_krw") or 0.0) < 0 else "익절")
+    entry = {
+        "timestamp": trade.get("timestamp") or iso_kst(now),
+        "market": trade.get("market"),
+        "symbol": trade.get("coin") or "",
+        "exit_type": exit_type,
+        "rule": trade.get("rule"),
+        "pnl_pct": trade.get("pnl_pct"),
+        "pnl_krw": trade.get("realized_pnl_krw"),
+        "price_krw": trade.get("price_krw"),
+        "lesson": build_lesson_line(trade, exit_type),
+    }
+    if isinstance(state, dict):
+        rows = state.get("lessons")
+        if not isinstance(rows, list) or not rows:
+            rows = list(load_lessons().get("lessons") or [])
+        rows = list(rows) + [entry]
+        rows = rows[-LESSON_MAX:]
+        state["lessons"] = rows
+    else:
+        rows = list(load_lessons().get("lessons") or []) + [entry]
+        rows = rows[-LESSON_MAX:]
+    # data/lessons.json 파일은 항상 함께 갱신 (Actions에서는 state.json 미러가 커밋됨)
+    try:
+        save_lessons({"version": 1, "max": LESSON_MAX, "updated_at": entry["timestamp"], "lessons": rows})
+    except Exception as exc:
+        print(f"[WARN] lessons.json save failed: {exc}", file=sys.stderr)
+    return entry
 
 
 # ----------------------------------------------------------------------------
@@ -747,7 +1103,8 @@ def _is_liquid_meme(item: dict[str, Any], protected: list[str] | None) -> bool:
 
 def select_targets(state: dict[str, Any], upbit_scan: list[dict[str, Any]],
                    mexc_scan: list[dict[str, Any]], usdt_krw: float | None,
-                   mexc_status: str, protected: list[str] | None = None) -> list[dict[str, Any]]:
+                   mexc_status: str, protected: list[str] | None = None,
+                   now: datetime | None = None) -> list[dict[str, Any]]:
     """Evaluation candidates — 🐸 meme coins first.
 
     Priority order:
@@ -760,6 +1117,7 @@ def select_targets(state: dict[str, Any], upbit_scan: list[dict[str, Any]],
     Protected coins (BABYDOGE / 1MBABYDOGE etc.) are never selected.
     """
     held = state.get("positions", {}) or {}
+    now_dt = now or now_kst()
     targets: list[dict[str, Any]] = []
     seen: set[str] = set()
     meme_symbols: set[str] = set()
@@ -779,6 +1137,12 @@ def select_targets(state: dict[str, Any], upbit_scan: list[dict[str, Any]],
         key = make_key(ex, pair)
         if key in seen:
             return False
+        # 손절 쿨다운 — 보유 중이 아닌 신규 진입 후보는 6시간 차단 (로그에 사유 표시)
+        if key not in held:
+            cd = active_cooldown(state, item.get("symbol", ""), now_dt)
+            if cd:
+                print(f"  cooldown skip: {key} ({cd.get('reason')}, 남은 {cd.get('remaining_hours')}h)")
+                return False
         seen.add(key)
         targets.append({"key": key, "item": item, "held": key in held, "is_meme": bool(is_meme)})
         if ex == "UPBIT":
@@ -953,6 +1317,16 @@ TRADING STYLE:
 - When the same coin is available on both Upbit (KRW) and MEXC (USDT), you may compare prices and prefer the better venue.
 - Set "stance" to AGGRESSIVE when you are deploying capital on meme/alt short-term setups (the normal mode for this bot), NEUTRAL when selectively trading mixed signals, and DEFENSIVE only if no valid short-term setup exists anywhere in the scanned markets. Use ONLY these three values — never return "MEME_SCALP" as the stance (the dashboard expects AGGRESSIVE / NEUTRAL / DEFENSIVE).
 
+AUTOMATED PYTHON RULES (always running — API cost 0, no AI call needed):
+- TRAILING STOP: once a position's peak price reaches at least +3% above avg cost, a -2% drop from that peak automatically sells the WHOLE position.
+- RULE STOP-LOSS / TAKE-PROFIT hard floors: meme positions auto-sell at -10% / +12%; legacy (non-meme) positions at -5% / +6%. These run every tick between your cycles, so do not rely on holding past them.
+- STOP-LOSS COOLDOWN: a coin fully closed by stop-loss is blocked from NEW BUY for 6 hours (guardrails.cooldown_active). Do not waste BUY decisions on cooled-down coins.
+- DAILY CIRCUIT BREAKER: if total equity falls -5% vs the KST day's starting equity, ALL new BUYs are auto-skipped until KST midnight (guardrails.circuit_breaker.active). SELLs (defense/take-profit) still work — in that state plan SELL/HOLD only.
+- DUST: a position worth less than the minimum order (5,000 KRW) is flagged dust=true and cannot be sold — choose HOLD for it, never SELL.
+
+AI 오답노트 (LESSONS — 자동 복기):
+- context.lessons lists your one-line post-trade reviews of recent exits (익절 / 손절 / 트레일링 스탑). Read them and avoid repeating the same mistakes (e.g., chasing an extended meme, averaging down a loser, holding past the stop line, greed at a peak).
+
 OUTPUT:
 Return STRICT JSON only (no markdown, no commentary) matching exactly this schema:
 {
@@ -972,7 +1346,9 @@ Return STRICT JSON only (no markdown, no commentary) matching exactly this schem
 def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
                   fng: dict[str, Any] | None, prices: dict[str, float],
                   usdt_krw: float | None, mexc_status: str,
-                  protected: list[str] | None = None) -> dict[str, Any]:
+                  protected: list[str] | None = None,
+                  now: datetime | None = None) -> dict[str, Any]:
+    now_dt_ctx = now or now_kst()
     snap = portfolio_snapshot(state, prices)
     positions_out = {}
     for key, pos in state.get("positions", {}).items():
@@ -982,6 +1358,7 @@ def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
         value = vol * price
         ex, pair = split_key(key)
         sym_guess = pos.get("symbol") or pair_symbol(ex, pair)
+        tr = trailing_state(pos, price)
         positions_out[key] = {
             "protected": is_protected(ex, pair, sym_guess, protected),
             "tradable": not is_protected(ex, pair, sym_guess, protected),
@@ -999,6 +1376,11 @@ def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
             "unrealized_pnl_krw": round(value - inv),
             "unrealized_pnl_pct": round((value / inv - 1.0) * 100.0, 2) if inv > 0 else 0.0,
             "weight_pct": round(value / snap["total_equity_krw"] * 100.0, 1) if snap["total_equity_krw"] > 0 else 0.0,
+            "peak_price_krw": round(float(pos.get("peak_price_krw") or 0.0), 6) or None,
+            "peak_pnl_pct": tr.get("peak_pnl_pct"),
+            "trailing_armed": bool(tr.get("armed")),
+            "drop_from_peak_pct": tr.get("drop_from_peak_pct"),
+            "dust": bool(pos.get("dust")),
         }
 
     # Trim market_data to the fields Gemini needs (numbers rounded for token economy)
@@ -1076,19 +1458,64 @@ def build_context(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
         guardrails["mexc_buy_possible_now"] = cash_now >= min_mexc_krw
         guardrails["min_buy_ratio_mexc_now"] = (
             round(min_mexc_krw / cash_now, 3) if cash_now >= min_mexc_krw else None)
+
+    # ---- 룰 기반 리스크 상태 (트레일링 · 손절 쿨다운 · 일일 서킷브레이커) ----
+    now_dt = now_dt_ctx
+    risk = state.get("risk") or {}
+    daily_risk = risk.get("daily") or {}
+    cb_active = circuit_breaker_active(state, now_dt)
+    cooldown_rows = []
+    for sym, info in (risk.get("cooldowns") or {}).items():
+        cd = active_cooldown(state, sym, now_dt)
+        if cd:
+            cooldown_rows.append({"symbol": sym, "until": cd.get("until"),
+                                  "remaining_hours": cd.get("remaining_hours"), "reason": cd.get("reason")})
+    guardrails["trailing_stop"] = {"arm_at_pnl_pct": TRAILING_ARM_PCT, "drop_from_peak_pct": TRAILING_STOP_PCT,
+                                    "note": "고점이 평단 대비 +3% 이상이었던 포지션이 고점 대비 -2% 이탈하면 Python 룰이 즉시 전량 익절"}
+    guardrails["rule_exits_python"] = {
+        "meme_stop_loss_pct": RULE_STOP_LOSS_MEME_PCT, "meme_take_profit_pct": RULE_TAKE_PROFIT_MEME_PCT,
+        "legacy_stop_loss_pct": RULE_STOP_LOSS_LEGACY_PCT, "legacy_take_profit_pct": RULE_TAKE_PROFIT_LEGACY_PCT,
+        "note": "AI 호출 없이 매 틱/사이클마다 Python 룰로 자동 청산되는 하드 라인",
+    }
+    guardrails["stop_loss_cooldown_hours"] = round(STOP_LOSS_COOLDOWN_SEC / 3600.0, 2)
+    guardrails["cooldown_active"] = cooldown_rows
+    guardrails["daily_max_loss_pct"] = -DAILY_MAX_LOSS_PCT
+    guardrails["circuit_breaker"] = {
+        "active": cb_active,
+        "date": daily_risk.get("date"),
+        "day_start_equity_krw": daily_risk.get("day_start_equity_krw"),
+        "equity_now_krw": daily_risk.get("equity_now_krw"),
+        "pct_from_start": daily_risk.get("pct_from_start"),
+        "tripped_at": daily_risk.get("tripped_at"),
+        "note": "발동 시 그날 신규 BUY는 전부 SKIPPED — SELL(익절·손절)은 정상 허용. KST 자정에 자동 해제",
+    }
+    lessons_data = lessons_from_state(state)
+    lesson_lines = [str(x.get("lesson") or "") for x in lessons_data[-LESSON_PROMPT_COUNT:] if x.get("lesson")]
+    guardrails["lessons_count"] = len(lessons_data)
     return {
-        "timestamp_kst": iso_kst(),
+        "timestamp_kst": iso_kst(now_dt_ctx),
         "cycle_note": "New analysis cycle — 🐸 밈코인 위주 초단타 회전 모드 (MEME_SCALP): is_meme=true 밈코인을 "
                       "우선으로 15m/1h 단기 셋업에 지금 진입하고, +5~12% 빠른 익절 / -8~10% 손절 / 모멘텀 둔화 시 "
                       "회전하세요. 기존 비밈코인 보유 포지션은 강제 청산하지 말고 익절·약세 교체로 자연스럽게 "
                       "밈 비중을 늘리세요. Do not anchor on previous HOLD/DEFENSIVE logs. Decide BUY / SELL / HOLD "
                       "for EVERY market key in the markets list. 현물 전용(Spot only): 100% 현물 매매만 수행하며 "
-                      "마진·선물·레버리지·공매도 거래는 절대 금지.",
+                      "마진·선물·레버리지·공매도 거래는 절대 금지. "
+                      "Python 룰(트레일링 스탑·손절·익절·6시간 손절 쿨다운·일일 -5% 서킷브레이커)이 항상 함께 작동하며, "
+                      "lessons의 최근 오답노트를 읽고 같은 실수를 반복하지 마세요.",
         "initial_seed_krw": state.get("initial_seed_krw", INITIAL_SEED_KRW),
         "portfolio": snap,
         "usdt_krw": usdt_krw,
         "exchange_status": {"UPBIT": "ok", "MEXC": mexc_status},
         "guardrails": guardrails,
+        "risk": {
+            "daily": daily_risk,
+            "circuit_breaker_active": cb_active,
+            "cooldowns": cooldown_rows,
+            "trailing_stop": guardrails["trailing_stop"],
+            "rule_exits_python": guardrails["rule_exits_python"],
+        },
+        "lessons": lesson_lines,
+        "lessons_summary": ("최근 매도 복기(오답노트): " + " / ".join(lesson_lines[-5:])) if lesson_lines else "",
         "markets": list(market_data.keys()),
         "positions": positions_out,
         "market_data": md_out,
@@ -1268,10 +1695,203 @@ def call_gemini(context: dict[str, Any], valid_keys: list[str]) -> tuple[dict[st
 # ----------------------------------------------------------------------------
 # Guardrail-enforced execution (autonomous sizing incl. all-in / 몰빵)
 # ----------------------------------------------------------------------------
+def execute_sell(state: dict[str, Any], key: str, meta: dict[str, Any], ratio: float,
+                 ts: str, reason: str, stance: str, usdt_krw: float | None,
+                 now: datetime | None = None, exit_type: str | None = None,
+                 rule: str | None = None,
+                 protected: list[str] | None = None) -> tuple[dict[str, Any] | None, str]:
+    """Guardrail-enforced SELL shared by AI decisions and rule-based exits.
+
+    - 분할 매도 금액이 최소 주문금액 미만이면 보유 전체가 최소 주문 이상일 때 전액 청산으로 전환.
+    - 보유 평가액 전체가 최소 주문 미만이면 dust 로 표시하고 재청산 시도를 생략(무한 스킵 방지).
+    - 손절로 전량 청산되면 6시간 신규 진입 쿨다운 기록, 체결 시마다 오답노트 1줄 저장.
+    Returns (trade | None, result_message).
+    """
+    fee_rate = float(state.get("fee_rate", FEE_RATE))
+    positions: dict[str, dict[str, Any]] = state.setdefault("positions", {})
+    pos = positions.get(key)
+    if not pos or float(pos.get("volume", 0.0)) <= 0:
+        return None, "SKIPPED (보유 수량 없음)"
+    now = now or now_kst()
+    price_krw = float(meta.get("price_krw") or 0.0)
+    price_native = float(meta.get("price_native") or 0.0)
+    if price_krw <= 0:
+        return None, "SKIPPED (시세 없음)"
+    ex, pair = split_key(key)
+    symbol = pos.get("symbol") or meta.get("symbol") or pair_symbol(ex, pair)
+    if is_protected(ex, pair, symbol, protected):
+        # 최우선 하드 가드: 사용자 기존 홀딩(보호 종목)은 어떤 경우에도 매도 금지
+        return None, "SKIPPED (보호 종목 — 사용자 기존 홀딩, 봇 개입 금지)"
+    rate = 1.0
+    if ex == "MEXC":
+        rate = float(usdt_krw) if usdt_krw else (price_krw / price_native if price_native > 0 else 0.0)
+    if price_native <= 0:
+        price_native = price_krw / rate if rate > 0 else price_krw
+
+    min_order = min_order_krw_for(ex, usdt_krw)
+    held = float(pos["volume"])
+    held_value = round(held * price_krw, 2)
+    if held_value < min_order:
+        # 보유 전체가 최소 주문 미만 — dust 로 명확히 표시해 무한 재시도/스킵을 막는다
+        if not pos.get("dust"):
+            pos["dust"] = True
+            pos["dust_at"] = ts
+            pos["dust_value_krw"] = held_value
+        return None, (f"SKIPPED (dust — 보유 평가액 전체 {held_value:,.0f}원 < 최소 주문 "
+                      f"{min_order:,.0f}원, dust로 표시·재청산 시도 생략)")
+
+    volume = round(held * min(1.0, max(0.0, float(ratio))), 8)
+    if volume <= 0:
+        return None, "SKIPPED (매도 수량 0)"
+    if volume > held:  # never oversell
+        volume = held
+    gross_krw = round(volume * price_krw, 2)
+    note = ""
+    if gross_krw < min_order:
+        # 분할 매도 금액이 최소 주문 미만 → 보유 전체는 최소 주문 이상이므로 전액 청산으로 전환
+        original_gross = gross_krw
+        volume = held
+        gross_krw = held_value
+        note = f" (분할 금액 {original_gross:,.0f}원 < 최소 주문 {min_order:,.0f}원 → 전액 청산 전환)"
+
+    fee = round(gross_krw * fee_rate, 2)
+    net_krw = round(gross_krw - fee, 2)
+    cost_basis = float(pos.get("invested_krw", 0.0)) * (volume / held)
+    realized = round(net_krw - cost_basis, 2)
+    pnl_pct = round(realized / cost_basis * 100.0, 2) if cost_basis > 0 else 0.0
+    amount_native = round(gross_krw / rate, 8) if rate > 0 else gross_krw
+
+    remain_vol = round(held - volume, 8)
+    remain_inv = round(float(pos.get("invested_krw", 0.0)) - cost_basis, 2)
+    remain_cost_native = round(float(pos.get("cost_native") or 0.0) * (1.0 - volume / held), 8)
+    full_exit = remain_vol <= 1e-8 or remain_inv <= 0
+    if full_exit:
+        positions.pop(key, None)
+    else:
+        kept: dict[str, Any] = {
+            "exchange": ex,
+            "pair": pair,
+            "symbol": symbol,
+            "name": meta.get("name") or pos.get("name") or symbol,
+            "quote": pos.get("quote") or meta.get("quote") or ("USDT" if ex == "MEXC" else "KRW"),
+            "volume": remain_vol,
+            "avg_price": round(remain_cost_native / remain_vol, 8) if remain_vol > 0 else price_native,
+            "avg_price_krw": round(remain_inv / remain_vol, 8) if remain_vol > 0 else price_krw,
+            "invested_krw": remain_inv,
+            "cost_native": remain_cost_native,
+            "last_price_krw": price_krw,
+            "last_price_native": price_native,
+        }
+        for keep in ("peak_price_krw", "peak_price_native", "peak_at",
+                     "dust", "dust_at", "dust_value_krw"):
+            if keep in pos:
+                kept[keep] = pos[keep]
+        positions[key] = kept
+    state["cash_krw"] = round(float(state["cash_krw"]) + net_krw, 2)
+
+    if not exit_type:
+        exit_type = "손절" if realized < 0 else "익절"
+    trade: dict[str, Any] = {
+        "timestamp": ts,
+        "exchange": ex,
+        "market": key,
+        "pair": pair,
+        "coin": symbol,
+        "name": meta.get("name") or symbol,
+        "quote": "USDT" if ex == "MEXC" else "KRW",
+        "action": "SELL",
+        "price": price_native,
+        "price_krw": price_krw,
+        "volume": volume,
+        "amount_krw": gross_krw,
+        "amount_native": amount_native,
+        "fee_krw": fee,
+        "total_krw": net_krw,
+        "realized_pnl_krw": realized,
+        "pnl_pct": pnl_pct,
+        "exit_type": exit_type,
+        "reason": reason,
+        "stance": stance,
+        "cash_after_krw": state["cash_krw"],
+        "usdt_krw": round(rate, 2) if ex == "MEXC" else None,
+    }
+    if rule:
+        trade["rule"] = rule
+    if full_exit and exit_type == "손절":
+        add_stop_loss_cooldown(state, symbol, key, now,
+                               f"손절 청산 {pnl_pct:+.1f}% — {STOP_LOSS_COOLDOWN_SEC // 3600}시간 신규 진입 차단",
+                               pnl_pct=pnl_pct)
+    try:
+        record_lesson_from_trade(trade, exit_type=exit_type, now=now, state=state)
+    except Exception as exc:
+        print(f"[WARN] lesson save failed: {exc}", file=sys.stderr)
+    return trade, f"EXECUTED SELL {gross_krw:,.0f}원 (손익 {realized:+,.0f}원){note}"
+
+
+def apply_rule_exits(state: dict[str, Any], market_data: dict[str, dict[str, Any]],
+                     ts: str, protected: list[str] | None, usdt_krw: float | None,
+                     now: datetime | None = None) -> list[dict[str, Any]]:
+    """Rule-based immediate exits (API cost 0): trailing stop · stop-loss · take-profit.
+
+    Protected coins (user's existing holdings, e.g. BABYDOGE) are NEVER sold here either.
+    """
+    now = now or now_kst()
+    executed: list[dict[str, Any]] = []
+    positions = state.get("positions")
+    if not isinstance(positions, dict):
+        return executed
+    for key in list(positions.keys()):
+        pos = positions.get(key)
+        if not pos or float(pos.get("volume", 0.0)) <= 0:
+            continue
+        m = market_data.get(key)
+        if not m:
+            continue
+        price_krw = float(m.get("price_krw") or m.get("price") or 0.0)
+        if price_krw <= 0 or m.get("stale"):
+            continue
+        ex, pair = split_key(key)
+        symbol = pos.get("symbol") or m.get("symbol") or pair_symbol(ex, pair)
+        if is_protected(ex, pair, symbol, protected):
+            continue  # 사용자 기존 홀딩 — 룰 매도도 절대 금지
+        update_position_peak(pos, price_krw, m.get("price_native"), ts)
+        min_order = min_order_krw_for(ex, usdt_krw)
+        held_value = round(float(pos["volume"]) * price_krw, 2)
+        if pos.get("dust") and held_value >= min_order:
+            for f in ("dust", "dust_at", "dust_value_krw"):
+                pos.pop(f, None)
+        if held_value < min_order:
+            continue  # dust — execute_sell 이 표시/로그, 룰 반복 평가 생략
+        info = rule_exit_for_position(pos, price_krw)
+        if not info:
+            continue
+        price_native = float(m.get("price_native") or 0.0)
+        if price_native <= 0 and ex == "MEXC" and usdt_krw:
+            price_native = price_krw / float(usdt_krw)
+        meta = {
+            "exchange": ex, "pair": pair, "symbol": symbol,
+            "name": pos.get("name") or m.get("name") or symbol,
+            "quote": pos.get("quote") or ("USDT" if ex == "MEXC" else "KRW"),
+            "price_krw": price_krw,
+            "price_native": price_native or price_krw,
+        }
+        trade, msg = execute_sell(
+            state, key, meta, 1.0, ts, reason=info["reason"], stance="RULE",
+            usdt_krw=usdt_krw, now=now, exit_type=info["exit_type"], rule=info["rule"],
+            protected=protected,
+        )
+        if trade:
+            executed.append(trade)
+        print(f"[RULE] {key} {info['exit_type']} -> {msg}")
+    return executed
+
+
 def execute_decisions(state: dict[str, Any], decisions: list[dict[str, Any]],
                       market_data: dict[str, dict[str, Any]], stance: str, ts: str,
                       usdt_krw: float | None,
-                      protected: list[str] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                      protected: list[str] | None = None,
+                      now: datetime | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    now_dt = now or now_kst()
     fee_rate = float(state.get("fee_rate", FEE_RATE))
     # 💎 현물 전용 규칙은 실행 단계에서도 항상 강제한다
     cfg = state.setdefault("config", {})
@@ -1355,6 +1975,19 @@ def execute_decisions(state: dict[str, Any], decisions: list[dict[str, Any]],
         min_order = min_order_krw_for(ex, usdt_krw)
 
         if action == "BUY":
+            sym_for_rules = (meta["symbol"] or pair_symbol(meta["exchange"], meta["pair"]) or "").upper()
+            if circuit_breaker_active(state, now_dt):
+                daily_info = ((state.get("risk") or {}).get("daily") or {})
+                record["result"] = (f"SKIPPED (일일 최대 손실 서킷브레이커 발동 — 당일 "
+                                    f"{float(daily_info.get('pct_from_start') or 0.0):+.2f}%, 신규 매수 중단·방어 매도만 허용)")
+                handled[key] = record
+                continue
+            cd = active_cooldown(state, sym_for_rules, now_dt)
+            if cd:
+                record["result"] = (f"SKIPPED (손절 쿨다운 — {sym_for_rules} {cd.get('hours')}시간 신규 진입 차단, "
+                                    f"남은 {cd.get('remaining_hours')}시간)")
+                handled[key] = record
+                continue
             cash = float(state["cash_krw"])
             available_budget = cash / (1.0 + fee_rate)
             budget = min(cash * ratio, available_budget)
@@ -1394,6 +2027,11 @@ def execute_decisions(state: dict[str, Any], decisions: list[dict[str, Any]],
             new_vol = round(old_vol + volume, 8)
             new_inv = round(old_inv + total_cost, 2)   # cost basis includes fee
             new_cost_native = old_cost_native + amount_native
+            old_peak_krw = float(pos.get("peak_price_krw") or 0.0) if pos else 0.0
+            old_peak_native = float(pos.get("peak_price_native") or 0.0) if pos else 0.0
+            peak_krw = max(old_peak_krw, price_krw) if old_peak_krw > 0 else price_krw
+            peak_native = price_native if (old_peak_native <= 0 or price_krw > old_peak_krw) else old_peak_native
+            peak_at = (pos.get("peak_at") if pos and price_krw <= old_peak_krw else ts)
             positions[key] = {
                 "exchange": ex,
                 "pair": meta["pair"],
@@ -1407,6 +2045,9 @@ def execute_decisions(state: dict[str, Any], decisions: list[dict[str, Any]],
                 "cost_native": round(new_cost_native, 8),
                 "last_price_krw": price_krw,
                 "last_price_native": price_native,
+                "peak_price_krw": round(peak_krw, 8),
+                "peak_price_native": round(peak_native, 8) if peak_native else None,
+                "peak_at": peak_at,
             }
             trade = {
                 "timestamp": ts,
@@ -1436,76 +2077,16 @@ def execute_decisions(state: dict[str, Any], decisions: list[dict[str, Any]],
             handled[key] = record
 
         elif action == "SELL":
-            pos = positions.get(key)
-            if not pos or float(pos.get("volume", 0.0)) <= 0:
-                record["result"] = "SKIPPED (보유 수량 없음)"
+            trade, msg = execute_sell(
+                state, key, meta, ratio, ts, reason=reason, stance=stance,
+                usdt_krw=usdt_krw, now=now_dt, protected=protected,
+            )
+            if trade is None:
+                record["result"] = msg
                 handled[key] = record
                 continue
-            held = float(pos["volume"])
-            volume = round(held * min(1.0, ratio), 8)
-            if volume <= 0:
-                record["result"] = "SKIPPED (매도 수량 0)"
-                handled[key] = record
-                continue
-            if volume > held:  # never oversell
-                volume = held
-            gross_krw = round(volume * price_krw, 2)
-            if gross_krw < min_order and ratio < 1.0:
-                record["result"] = f"SKIPPED (최소 주문 금액 미만: {gross_krw:,.0f}원)"
-                handled[key] = record
-                continue
-            fee = round(gross_krw * fee_rate, 2)
-            net_krw = round(gross_krw - fee, 2)
-            cost_basis = float(pos.get("invested_krw", 0.0)) * (volume / held)
-            realized = round(net_krw - cost_basis, 2)
-            amount_native = round(gross_krw / rate, 8) if rate > 0 else gross_krw
-            price_native = meta["price_native"] or (price_krw / rate if rate > 0 else price_krw)
-
-            remain_vol = round(held - volume, 8)
-            remain_inv = round(float(pos.get("invested_krw", 0.0)) - cost_basis, 2)
-            remain_cost_native = round(float(pos.get("cost_native") or 0.0) * (1.0 - volume / held), 8)
-            if remain_vol <= 1e-8 or remain_inv <= 0:
-                positions.pop(key, None)
-            else:
-                positions[key] = {
-                    "exchange": ex,
-                    "pair": meta["pair"],
-                    "symbol": meta["symbol"],
-                    "name": meta["name"],
-                    "quote": meta["quote"],
-                    "volume": remain_vol,
-                    "avg_price": round(remain_cost_native / remain_vol, 8) if remain_vol > 0 else price_native,
-                    "avg_price_krw": round(remain_inv / remain_vol, 8) if remain_vol > 0 else price_krw,
-                    "invested_krw": remain_inv,
-                    "cost_native": remain_cost_native,
-                    "last_price_krw": price_krw,
-                    "last_price_native": price_native,
-                }
-            state["cash_krw"] = round(float(state["cash_krw"]) + net_krw, 2)
-            trade = {
-                "timestamp": ts,
-                "exchange": ex,
-                "market": key,
-                "pair": meta["pair"],
-                "coin": meta["symbol"],
-                "name": meta["name"],
-                "quote": meta["quote"],
-                "action": "SELL",
-                "price": price_native,
-                "price_krw": price_krw,
-                "volume": volume,
-                "amount_krw": gross_krw,
-                "amount_native": amount_native,
-                "fee_krw": fee,
-                "total_krw": net_krw,
-                "realized_pnl_krw": realized,
-                "reason": reason,
-                "stance": stance,
-                "cash_after_krw": state["cash_krw"],
-                "usdt_krw": round(rate, 2) if ex == "MEXC" else None,
-            }
             executed_trades.append(trade)
-            record["result"] = f"EXECUTED SELL {gross_krw:,.0f}원 (손익 {realized:+,.0f}원)"
+            record["result"] = msg
             record["trade"] = trade
             handled[key] = record
 
@@ -1593,8 +2174,9 @@ def build_scanner_payload(ts: str, upbit_scan: list[dict[str, Any]], mexc_scan: 
 # ----------------------------------------------------------------------------
 # Main cycle
 # ----------------------------------------------------------------------------
-def run_cycle() -> int:
-    ts = iso_kst()
+def run_cycle(now: datetime | None = None) -> int:
+    now_dt = now or now_kst()
+    ts = iso_kst(now_dt)
     state = load_state()
 
     print(f"[{ts}] AI Coin Paper Trader v{VERSION} cycle start "
@@ -1648,7 +2230,7 @@ def run_cycle() -> int:
 
     # ---- 3) Candidates: 🐸 meme coins FIRST (volume >= 1억) + top-volume alts to fill + every held position ----
     held = state.get("positions", {}) or {}
-    targets = select_targets(state, upbit_scan, mexc_scan, usdt_krw, mexc_status, protected)
+    targets = select_targets(state, upbit_scan, mexc_scan, usdt_krw, mexc_status, protected, now=now_dt)
     print(f"  targets: {len(targets)} candidates (meme: {sum(1 for t in targets if t.get('is_meme'))}) "
           f"-> {', '.join(t['key'].split(':')[-1] for t in targets[:12])}")
 
@@ -1701,25 +2283,43 @@ def run_cycle() -> int:
             pos["last_price_krw"] = prices[key]
             pos["last_price_native"] = market_data[key].get("price_native") or pos.get("last_price_native")
 
+    # ---- 3.5) 룰 기반 즉시 청산 (API 비용 0원): 트레일링 스탑 · 손절 · 익절 ----
+    daily_before = json.dumps(((state.get("risk") or {}).get("daily") or {}), sort_keys=True, ensure_ascii=False)
+    rule_trades = apply_rule_exits(state, market_data, ts, protected, usdt_krw, now=now_dt)
+    if rule_trades:
+        state.setdefault("trades", []).extend(rule_trades)
+        state["trades"] = state["trades"][-MAX_TRADES:]
+
     before = portfolio_snapshot(state, prices)
+    # ---- 3.6) 일일 최대 손실 서킷브레이커 (-5%, KST 자정 자동 해제) ----
+    daily = update_daily_risk(state, before["total_equity_krw"], now_dt)
+    daily_after = json.dumps(daily, sort_keys=True, ensure_ascii=False)
+    risk_changed = bool(rule_trades) or (daily_before != daily_after)
+    if circuit_breaker_active(state, now_dt):
+        print(f"  ⛔ 일일 서킷브레이커 발동 중 — 당일 {float(daily.get('pct_from_start') or 0.0):+.2f}% "
+              f"(기준 -{DAILY_MAX_LOSS_PCT:.1f}%), 신규 매수 차단·방어 매도만 허용")
     valid_keys = list(market_data.keys())
-    context = build_context(state, market_data, fng, prices, usdt_krw, mexc_status, protected)
+    context = build_context(state, market_data, fng, prices, usdt_krw, mexc_status, protected, now=now_dt)
 
     # ---- 4) Gemini decision ----
     try:
         plan, model_used = call_gemini(context, valid_keys)
     except Exception as exc:
         print(f"[ERROR] Gemini analysis failed: {exc}", file=sys.stderr)
+        if risk_changed:
+            # Gemini가 죽어도 룰 매도·쿨다운·서킷브레이커 상태는 유실되지 않게 저장
+            save_state(state)
         return 1
 
     # ---- 5) Execute with guardrails ----
     executed, decision_records = execute_decisions(
-        state, plan["decisions"], market_data, plan["stance"], ts, usdt_krw, protected
+        state, plan["decisions"], market_data, plan["stance"], ts, usdt_krw, protected, now=now_dt
     )
+    all_executed = rule_trades + executed
 
     after = portfolio_snapshot(state, prices)
 
-    # ---- Record trades (keep latest 200) ----
+    # ---- Record trades (keep latest 200) — rule trades were already appended above ----
     state.setdefault("trades", []).extend(executed)
     state["trades"] = state["trades"][-MAX_TRADES:]
 
@@ -1741,9 +2341,12 @@ def run_cycle() -> int:
         "trades_executed": [
             {k: t.get(k) for k in ("market", "exchange", "pair", "coin", "name", "quote", "action",
                                    "price_krw", "price", "volume", "amount_krw", "fee_krw",
-                                   "realized_pnl_krw", "reason")}
-            for t in executed
+                                   "realized_pnl_krw", "exit_type", "rule", "reason")}
+            for t in all_executed
         ],
+        "rule_trades": [{k: t.get(k) for k in ("market", "coin", "action", "price_krw", "volume",
+                                              "amount_krw", "realized_pnl_krw", "exit_type", "rule", "reason")}
+                        for t in rule_trades],
         "portfolio": after,
         "fear_greed": fng,
         "model": model_used,
@@ -1801,14 +2404,287 @@ def run_cycle() -> int:
     for rec in decision_records:
         print(f"  - {rec['market']} {rec['action']} ratio={rec['ratio']} -> {rec['result']}")
         print(f"      reason: {rec['reason']}")
-    print(f"  executed trades: {len(executed)}")
+    print(f"  executed trades: {len(all_executed)} (rule {len(rule_trades)} + AI {len(executed)})")
     print(f"  total equity: {after['total_equity_krw']:,.0f} KRW "
           f"(cash {after['cash_krw']:,.0f} / coins {after['coin_value_krw']:,.0f}, "
           f"return {after['return_pct']:+.2f}%)")
     return 0
 
 
+# ----------------------------------------------------------------------------
+# S22 실시간 감시 모드 (--watch) — 매 틱 무료 룰 감시 + Gemini 호출 절약 게이트
+# ----------------------------------------------------------------------------
+def _watch_quick_entry(key: str, item: dict[str, Any], usdt_krw: float | None) -> dict[str, Any]:
+    ex, pair = split_key(key)
+    rate = 1.0 if ex == "UPBIT" else float(usdt_krw or 0.0)
+    price_krw = float(item.get("price_krw") or 0.0)
+    price_native = float(item.get("price_native") or 0.0)
+    if price_krw <= 0 and price_native > 0 and rate > 0:
+        price_krw = krw_convert(price_native, rate)
+    symbol = item.get("symbol") or pair_symbol(ex, pair)
+    return {
+        "exchange": ex, "pair": pair, "symbol": symbol,
+        "name": item.get("name") or COIN_NAMES.get(symbol, symbol),
+        "quote": "USDT" if ex == "MEXC" else "KRW",
+        "price": price_krw, "price_krw": price_krw, "price_native": price_native,
+        "change_24h_pct": item.get("change_24h_pct"),
+        "volume_24h_krw": item.get("volume_24h_krw"),
+        "stale": False, "is_meme": is_meme_symbol(symbol),
+    }
+
+
+def detect_watch_triggers(state: dict[str, Any], upbit_scan: list[dict[str, Any]],
+                          mexc_scan: list[dict[str, Any]], protected: list[str] | None,
+                          now: datetime | None = None) -> dict[str, Any]:
+    """API 비용 0원 트리거 감지 — 급등락 / 직전 틱 대비 급변 / 새 유동 밈코인 진입."""
+    now = now or now_kst()
+    positions = state.get("positions", {}) or {}
+    prev_evals: set[str] = set()
+    for e in ((state.get("scanner") or {}).get("evaluated") or []):
+        if isinstance(e, dict) and e.get("key"):
+            prev_evals.add(e["key"])
+    last_prices = ((state.get("watch") or {}).get("last_prices") or {})
+    surge_pct = _env_float("WATCH_SURGE_PCT", WATCH_SURGE_PCT)
+    move_pct = _env_float("WATCH_MOVE_PCT", WATCH_MOVE_PCT)
+    cooldowns = _prune_cooldowns(state, now)
+    cooldown_syms = set(cooldowns.keys())
+    upbit_by_pair = {x["pair"]: x for x in upbit_scan}
+    mexc_by_pair = {x["pair"]: x for x in (mexc_scan or [])}
+    parts: list[str] = []
+
+    def add_part(tag: str, key: str) -> None:
+        p = f"{tag}:{key}"
+        if p not in parts:
+            parts.append(p)
+
+    # 1) 보유 포지션 직전 틱 대비 급변
+    for key, pos in positions.items():
+        ex, pair = split_key(key)
+        symbol = (pos.get("symbol") or pair_symbol(ex, pair)).upper()
+        if is_protected(ex, pair, symbol, protected):
+            continue
+        item = upbit_by_pair.get(pair) if ex == "UPBIT" else mexc_by_pair.get(pair)
+        if not item:
+            continue
+        price = float(item.get("price_krw") or 0.0)
+        prev = float(last_prices.get(key) or 0.0)
+        if price > 0 and prev > 0:
+            mv = (price / prev - 1.0) * 100.0
+            if abs(mv) >= move_pct:
+                add_part("heldmove_up" if mv > 0 else "heldmove_down", key)
+
+    # 2) 감시 후보 — 24h 급등락 / 직전 틱 대비 급변 / 새 유동 밈코인 진입
+    def consider(ex: str, items: list[dict[str, Any]], meme_slots: int, top_slots: int) -> None:
+        seen: set[str] = set()
+        pool: list[dict[str, Any]] = list(items[:top_slots])
+        meme_count = 0
+        for it in items:
+            if meme_count >= meme_slots:
+                break
+            if _is_liquid_meme(it, protected):
+                pool.append(it)
+                meme_count += 1
+        for it in pool:
+            key = make_key(ex, it["pair"])
+            if key in seen:
+                continue
+            seen.add(key)
+            sym = str(it.get("symbol") or "").upper()
+            if is_protected(ex, it["pair"], sym, protected):
+                continue
+            if sym in cooldown_syms:
+                continue
+            chg = it.get("change_24h_pct")
+            try:
+                chg_f = float(chg) if chg is not None else None
+            except (TypeError, ValueError):
+                chg_f = None
+            if chg_f is not None and abs(chg_f) >= surge_pct:
+                add_part("surge_up" if chg_f > 0 else "surge_down", key)
+            if key not in positions and _is_liquid_meme(it, protected) and key not in prev_evals:
+                add_part("newmeme", key)
+            price = float(it.get("price_krw") or 0.0)
+            prev = float(last_prices.get(key) or 0.0)
+            if price > 0 and prev > 0:
+                mv = (price / prev - 1.0) * 100.0
+                if abs(mv) >= move_pct:
+                    add_part("move_up" if mv > 0 else "move_down", key)
+
+    consider("UPBIT", upbit_scan, EVAL_UPBIT_MEME_TOP, SCAN_UPBIT_TOP)
+    if mexc_scan:
+        consider("MEXC", mexc_scan, EVAL_MEXC_MEME_TOP, SCAN_MEXC_TOP)
+    signature = "|".join(sorted(parts))
+    return {"surge": bool(parts), "signature": signature, "detail": sorted(parts), "count": len(parts)}
+
+
+def should_call_ai(now_epoch: float, last_ai_epoch: float | None, *,
+                   held_changed: bool = False, surge_new: bool = False,
+                   cooldown_sec: int | None = None,
+                   min_gap_sec: int | None = None) -> tuple[bool, str]:
+    """Gemini 호출 절약 게이트 — 무료 룰 감시는 매 틱, AI는 3가지 조건에만 호출."""
+    cooldown_sec = int(cooldown_sec if cooldown_sec is not None
+                       else _env_int("WATCH_AI_COOLDOWN_SEC", WATCH_AI_COOLDOWN_SEC))
+    min_gap_sec = int(min_gap_sec if min_gap_sec is not None
+                      else _env_int("WATCH_MIN_AI_GAP_SEC", WATCH_MIN_AI_GAP_SEC))
+    if last_ai_epoch is None:
+        return True, "첫 AI 점검(기준선 생성)"
+    gap = max(0.0, float(now_epoch) - float(last_ai_epoch))
+    if held_changed and gap >= min_gap_sec:
+        return True, f"보유 상태 변경(룰 매도/체결) — {int(gap)}초 경과"
+    if surge_new and gap >= min_gap_sec:
+        return True, f"급등락/신규 진입 기회 포착 — {int(gap)}초 경과"
+    if gap >= cooldown_sec:
+        return True, f"정기 AI 점검 간격 도래 — {int(gap)}초 경과 (기준 {cooldown_sec}초)"
+    return False, f"무료 룰 감시만 실행 (마지막 AI {int(gap)}초 전, 정기 간격 {cooldown_sec}초)"
+
+
+def watch_once(now: datetime | None = None, do_ai: bool = True,
+               upbit_scan: list[dict[str, Any]] | None = None,
+               mexc_scan: list[dict[str, Any]] | None = None,
+               usdt_krw: float | None = None) -> dict[str, Any]:
+    """S22 실시간 감시 1틱 — 시세 조회 → 룰 청산(트레일링/손절/익절) → 서킷브레이커 → AI 호출 게이트."""
+    now = now or now_kst()
+    ts = iso_kst(now)
+    state = load_state()
+    protected = get_protected_coins(state)
+    if upbit_scan is None:
+        try:
+            upbit_scan = scan_upbit(protected)
+        except Exception as exc:
+            print(f"[WATCH] Upbit scan failed: {exc}", file=sys.stderr)
+            return {"ok": False, "error": str(exc), "ts": ts}
+    if usdt_krw is None:
+        usdt_krw = fetch_usdt_krw(state)
+    if mexc_scan is None:
+        if usdt_krw:
+            try:
+                mexc_scan = scan_mexc(usdt_krw, protected)
+            except Exception as exc:
+                print(f"[WARN] MEXC unavailable in watch ({exc}); Upbit only", file=sys.stderr)
+                mexc_scan = []
+        else:
+            mexc_scan = []
+    upbit_by_pair = {x["pair"]: x for x in upbit_scan}
+    mexc_by_pair = {x["pair"]: x for x in (mexc_scan or [])}
+
+    quick: dict[str, dict[str, Any]] = {}
+    for key, pos in (state.get("positions") or {}).items():
+        ex, pair = split_key(key)
+        item = upbit_by_pair.get(pair) if ex == "UPBIT" else mexc_by_pair.get(pair)
+        if item is None and ex == "UPBIT":
+            item = fetch_upbit_single_ticker(pair)
+        if item is None:
+            continue
+        entry = _watch_quick_entry(key, item, usdt_krw)
+        if entry["price_krw"] > 0:
+            quick[key] = entry
+            pos["last_price_krw"] = entry["price_krw"]
+            if entry.get("price_native"):
+                pos["last_price_native"] = entry["price_native"]
+    prices = {k: float(m["price_krw"]) for k, m in quick.items()}
+
+    rule_trades = apply_rule_exits(state, quick, ts, protected, usdt_krw, now=now)
+    if rule_trades:
+        state.setdefault("trades", []).extend(rule_trades)
+        state["trades"] = state["trades"][-MAX_TRADES:]
+
+    equity = portfolio_snapshot(state, prices)
+    daily = update_daily_risk(state, equity["total_equity_krw"], now)
+    triggers = detect_watch_triggers(state, upbit_scan, mexc_scan or [], protected, now)
+
+    watch = state.setdefault("watch", {})
+    price_snapshot: dict[str, float] = {k: float(m["price_krw"]) for k, m in quick.items()}
+    for it in list(upbit_scan[:SCAN_UPBIT_TOP]) + list((mexc_scan or [])[:SCAN_MEXC_TOP]):
+        try:
+            pk = make_key(it["exchange"], it["pair"])
+            pv = float(it.get("price_krw") or 0.0)
+            if pv > 0:
+                price_snapshot[pk] = pv
+        except Exception:
+            continue
+    watch["last_prices"] = price_snapshot
+    watch["last_tick_at"] = ts
+    watch["ticks"] = int(watch.get("ticks") or 0) + 1
+    watch["last_equity_krw"] = equity["total_equity_krw"]
+    watch["interval_sec"] = _env_int("WATCH_INTERVAL", WATCH_DEFAULT_INTERVAL_SEC)
+    watch["ai_cooldown_sec"] = _env_int("WATCH_AI_COOLDOWN_SEC", WATCH_AI_COOLDOWN_SEC)
+
+    last_ai_dt = parse_iso_kst(watch.get("last_ai_call_at"))
+    last_ai_epoch = last_ai_dt.timestamp() if last_ai_dt else None
+    # edge-trigger: 이미 처리한 트리거를 뺀 "새" 트리거가 있을 때만 급등락 호출 사유로 인정
+    prev_parts = set(watch.get("last_surge_parts") or [])
+    new_parts = [p for p in triggers["detail"] if p not in prev_parts]
+    surge_new = bool(new_parts) and (triggers["signature"] != (watch.get("last_surge_sig") or "")
+                                     or not prev_parts)
+    call, reason = should_call_ai(now.timestamp(), last_ai_epoch,
+                                  held_changed=bool(rule_trades), surge_new=surge_new)
+    if not triggers["surge"]:
+        watch["last_surge_sig"] = ""
+        watch["last_surge_parts"] = []
+    elif not new_parts and prev_parts:
+        # 기존 트리거는 이미 처리됨 — 표시용 시그니처만 최신으로 유지
+        watch["last_surge_sig"] = triggers["signature"]
+    watch["last_gate_reason"] = reason
+    watch["last_triggers"] = triggers["detail"][:8]
+    watch["last_rule_trades"] = len(rule_trades)
+    result: dict[str, Any] = {
+        "ok": True, "ts": ts, "equity_krw": equity["total_equity_krw"],
+        "rule_trades": rule_trades, "circuit_breaker": bool(daily.get("tripped")),
+        "triggers": triggers, "ai_called": False, "ai_reason": reason, "ai_rc": None,
+    }
+    if do_ai and call:
+        watch["last_ai_call_at"] = ts
+        watch["last_ai_reason"] = reason
+        if triggers["surge"]:
+            watch["last_surge_sig"] = triggers["signature"]
+            watch["last_surge_parts"] = list(triggers["detail"])
+        save_state(state)
+        rc = run_cycle(now=now)
+        result["ai_called"] = True
+        result["ai_rc"] = rc
+    else:
+        save_state(state)
+    print(f"[WATCH {ts}] equity {equity['total_equity_krw']:,.0f}원 · 룰매도 {len(rule_trades)}건 · "
+          f"트리거 {triggers['count']}개 · AI {'호출' if result['ai_called'] else '대기'} ({reason})")
+    return result
+
+
+def run_watch(interval: int | None = None, max_ticks: int | None = None) -> None:
+    interval = int(interval or _env_int("WATCH_INTERVAL", WATCH_DEFAULT_INTERVAL_SEC))
+    ai_cool = _env_int("WATCH_AI_COOLDOWN_SEC", WATCH_AI_COOLDOWN_SEC)
+    print(f"[WATCH] S22 실시간 감시 모드 시작 — {interval}초 간격 · 룰 감시(트레일링/손절/익절/서킷브레이커)는 매 틱 무료 · "
+          f"Gemini는 급등락·보유변동·정기({ai_cool}초)에만 호출")
+    ticks = 0
+    while True:
+        try:
+            watch_once()
+        except KeyboardInterrupt:
+            print("[WATCH] 종료합니다.")
+            break
+        except Exception as exc:
+            print(f"[WATCH] tick error: {exc}", file=sys.stderr)
+        ticks += 1
+        if max_ticks and ticks >= max_ticks:
+            break
+        try:
+            time.sleep(interval)
+        except KeyboardInterrupt:
+            print("[WATCH] 종료합니다.")
+            break
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="AI Coin Paper Trader v2 (Upbit+MEXC+Gemini)")
+    parser.add_argument("--watch", action="store_true",
+                        help="S22 실시간 감시 모드 (기본 5분 간격, Gemini 호출 절약 게이트)")
+    parser.add_argument("--interval", type=int, default=_env_int("WATCH_INTERVAL", WATCH_DEFAULT_INTERVAL_SEC),
+                        help="--watch 감시 주기(초), 기본 300")
+    parser.add_argument("--max-ticks", type=int, default=0,
+                        help="--watch 최대 틱 수 (0=무한, 테스트용)")
+    args = parser.parse_args()
+    if args.watch:
+        run_watch(args.interval, args.max_ticks or None)
+        sys.exit(0)
     sys.exit(run_cycle())
 
 

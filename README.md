@@ -9,6 +9,61 @@
 - 🌐 라이브 대시보드: <https://kckdark-blip.github.io/ai-coin-paper-trader/>
 - ⚙️ 자동 실행: GitHub Actions (`*/15 * * * *`, 매시 0·15·30·45분, UTC = KST 동일)
 
+## 🛡 실시간 룰 보호 패키지 (API 비용 0원 · Python 규칙)
+
+Gemini 호출과 별개로 **매 사이클·매 감시 틱마다 순수 Python 규칙**이 즉시 방어합니다. (기존 기능·보호 종목·현물 전용·GitHub Actions 100% 유지)
+
+| 기능 | 규칙 / 임계값 |
+|---|---|
+| **① 최소 주문 미만 분할 익절 수정** | 분할 매도 금액이 최소 주문(Upbit 5,000원 / MEXC 5 USDT) 미만이면 보유 평가액 전체가 최소 주문 이상일 때 **전액 청산으로 자동 전환**. 보유 전체가 5,000원 미만이면 `dust` 로 표시하고 재시도 생략(무한 스킵 방지, 로그에 사유 명시) |
+| **② 트레일링 스탑 (추적 익절)** | 포지션별 `peak_price_krw` 를 상태(`data/state.json → positions`)에 추적. 고점이 평단 대비 **+3% 이상** 도달한 이력이 있으면 무장(armed), 고점 대비 **-2% 이탈** 시 즉시 전량 익절 |
+| **③ 손절 코인 6시간 쿨다운** | 손절로 **전량 청산**된 종목은 `state.risk.cooldowns[SYMBOL]` 에 타임스탬프 기록 → **6시간** 동안 신규 진입 후보(`select_targets`)·신규 BUY(`execute_decisions`)에서 차단(사유 로그 표시), 자동 해제 |
+| **④ 일일 최대 손실 서킷브레이커 (-5%)** | KST 날짜 기준 당일 시작 총자산 대비 **-5% 이하** 하락 시 그날 **신규 BUY만 자동 중단**(익절·손절 등 방어 SELL은 정상 작동), **KST 자정에 자동 해제**. 상태: `state.risk.daily` |
+| **⑤ AI 오답노트 (자동 복기)** | 매도 체결(익절/손절/트레일링 스탑/AI 매도) 때마다 1줄 교훈을 `data/lessons.json` 에 기록(최근 **15건** 유지)하고 `state.json → lessons` 에도 미러링(GitHub Actions가 함께 커밋). 최근 10건이 Gemini 프롬프트(context.lessons / lessons_summary)에 주입돼 같은 실수를 피하도록 개선 |
+| **⑥ S22 실시간 감시 모드** | `python bot.py --watch --interval 300` 또는 `bash run_s22.sh` — 매 5분 틱마다 시세 조회·트레일링·손절·익절·서킷브레이커를 무료 Python 규칙으로 즉시 실행하고, **Gemini 호출은 ① 급등락/신규 진입 기회 ② 보유 상태 변경(룰 매도) ③ 정기 간격(기본 30분)** 에만 호출 |
+
+### 룰 청산 하드 라인 (AI 호출 없이 자동 실행)
+
+| 구분 | 손절 하드 플로어 | 익절 상한 | 트레일링 스탑 |
+|---|---|---|---|
+| 🐸 밈코인 (`is_meme=true`) | **-10%** | **+12%** | 고점 +3% 도달 후 -2% 이탈 |
+| 일반 (legacy 비밈) | **-5%** | **+6%** | 고점 +3% 도달 후 -2% 이탈 |
+
+- 모든 룰 매도는 `trades` 에 `rule`(`trailing_stop` / `stop_loss` / `take_profit`), `exit_type`(`트레일링 스탑` / `손절` / `익절`)과 함께 `[룰] ...` 사유로 기록됩니다.
+- 🛡 `protected_coins`(BABYDOGE / 1MBABYDOGE 등 사용자 기존 홀딩)는 **룰 매도·AI 매도·직접 매도 모두 절대 차단**됩니다.
+- Gemini가 503 등으로 실패해도 룰 매도·쿨다운·서킷브레이커 상태는 `data/state.json` 에 저장되어 유실되지 않습니다.
+- 대시보드에 `state.lessons`(=`data/lessons.json`과 동일) 기반 **📚 AI 오답노트** 카드와 서킷브레이커 배지가 표시됩니다.
+
+## 📱 S22(Termux) 실시간 감시 실행법 — 3줄
+
+```bash
+pkg install -y python git termux-api && pip install requests
+git clone https://github.com/kckdark-blip/ai-coin-paper-trader && cd ai-coin-paper-trader
+export GEMINI_API_KEY="발급받은_키" && bash run_s22.sh
+```
+
+> 이미 클론했다면 2번째 줄은 건너뛰고 폴더에서 `git pull` 후 3번째 줄만 실행하세요. `run_s22.sh` 가 `termux-wake-lock` 을 자동으로 걸고(종료 시 해제) `GEMINI_API_KEY` 를 확인한 뒤 5분 감시 루프를 시작합니다. 기본 `python bot.py` 는 기존처럼 **1회 실행 후 종료**되므로 GitHub Actions 는 그대로 정상 동작합니다.
+
+### 감시 모드 환경변수 (선택)
+
+| 환경변수 | 기본값 | 설명 |
+|---|---|---|
+| `WATCH_INTERVAL` / `--interval` | `300` | 감시 주기(초) — 이 틱마다 무료 룰 감시 |
+| `WATCH_AI_COOLDOWN_SEC` | `1800` | 정기 Gemini 호출 간격(초) |
+| `WATCH_MIN_AI_GAP_SEC` | `120` | 이벤트성(급등락·보유변동) Gemini 호출 최소 간격(초) |
+| `WATCH_SURGE_PCT` | `6.0` | 24h 변동률 급등락 트리거(%) |
+| `WATCH_MOVE_PCT` | `3.0` | 직전 틱 대비 급변 트리거(%) |
+
+> 참고: S22 `--watch` 는 로컬 `data/state.json` 을 사용합니다. GitHub Actions(15분)와 동시에 돌리면 상태가 각자 갈라질 수 있으니, S22를 상시 감시로 쓸 때는 Actions 워크플로를 잠시 끄거나(Settings → Actions) 로컬 상태를 주기적으로 커밋해 주세요.
+
+## 🧪 단위 테스트
+
+임시 `data/` 디렉터리에서 실행되어 실제 잔고 파일(`data/state.json`)을 건드리지 않습니다.
+
+```bash
+python -m unittest tests.test_bot_rules -v
+```
+
 ## v2 핵심 변경점
 
 | 항목 | v1 | **v2** |
@@ -86,10 +141,13 @@
 
 | 파일 | 설명 |
 |---|---|
-| `bot.py` | 자율 스캔(Upbit+MEXC) → Gemini 판단 → 가드레일 체결 → 상태 저장 |
+| `bot.py` | 자율 스캔(Upbit+MEXC) → 룰 보호(트레일링/손절/익절/쿨다운/서킷브레이커) → Gemini 판단 → 가드레일 체결 → 상태 저장 · `--watch` 실시간 감시 |
+| `run_s22.sh` | S22(Termux) 실시간 감시 실행 스크립트 (wake-lock + 5분 루프) |
 | `index.html` | 모바일 최적화 다크모드 v2 대시보드 (GitHub Pages, 외부 CDN 없음) |
-| `data/state.json` | 포트폴리오·매매·AI 저널·자산곡선·스캐너·보호 설정 상태 |
-| `.github/workflows/trade.yml` | 15분 주기 자동 실행 + 상태 커밋 |
+| `data/state.json` | 포트폴리오·매매·AI 저널·자산곡선·스캐너·보호 설정·`risk`/`watch` 상태·`lessons` 미러 |
+| `data/lessons.json` | AI 오답노트 파일 사본 — 매도 체결 시마다 기록되는 복기 교훈(최근 15건) |
+| `tests/test_bot_rules.py` | 룰 보호·오답노트·감시 게이트 단위 테스트 (임시 data/ 사용) |
+| `.github/workflows/trade.yml` | 15분 주기 자동 실행 + 상태 커밋 (기존 그대로 — 워크플로 변경 없음, `state.json`에 `lessons` 미러 포함) |
 | `requirements.txt` | `requests` |
 
 ## GitHub Secrets

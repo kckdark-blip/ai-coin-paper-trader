@@ -246,6 +246,7 @@
       <span id="fxBadge" class="badge badge-muted">KRW-USDT —</span>
       <span id="mexcBadge" class="badge badge-muted">MEXC —</span>
       <span id="protBadge" class="badge badge-muted">🛡 보호 종목 —</span>
+      <span id="riskBadge" class="badge badge-shield">🛡 룰 보호 ON</span>
     </div>
   </header>
 
@@ -360,6 +361,15 @@
       <span class="muted small">보유 + 상위 평가 후보</span>
     </div>
     <div class="market-strip" id="marketStrip"></div>
+  </section>
+
+  <!-- AI 오답노트 (자동 복기) -->
+  <section class="card">
+    <div class="card-head">
+      <h2>📚 AI 오답노트 (자동 복기)</h2>
+      <span class="muted small" id="lessonCount"></span>
+    </div>
+    <div id="lessonsBox"></div>
   </section>
 
   <!-- AI Brain Live Journal -->
@@ -633,6 +643,23 @@
       }
     }
 
+    // 🛡 실시간 룰 보호 상태 배지 (트레일링 스탑 · 손절 쿨다운 · 일일 서킷브레이커)
+    var riskBadge = $("riskBadge");
+    if (riskBadge) {
+      var risk = data.risk || {};
+      var dailyRisk = risk.daily || {};
+      if (dailyRisk.tripped) {
+        var pctDown = dailyRisk.pct_from_start;
+        riskBadge.textContent = "⛔ 서킷브레이커 발동 (당일 " + (pctDown != null ? pct(pctDown, 2) : "-5%") + " · 신규 매수 중단)";
+        riskBadge.className = "badge badge-warn";
+        riskBadge.title = "당일 시작 자산 대비 -5% 이하 — 오늘은 신규 매수만 중단, 방어 매도는 정상 작동. KST 자정에 자동 해제";
+      } else {
+        riskBadge.textContent = "🛡 룰 보호 ON (트레일링·손절·-5%)";
+        riskBadge.className = "badge badge-shield";
+        riskBadge.title = "트레일링 스탑(고점 +3% 후 -2%) · 손절 6시간 쿨다운 · 일일 -5% 서킷브레이커 · 손실 0원 Python 룰이 매 틱 작동";
+      }
+    }
+
     // Updated & live badge
     var updated = data.updated_at;
     $("updatedAt").textContent = "업데이트: " + (updated ? timeFull(updated) + " KST" : "아직 실행 전");
@@ -658,6 +685,7 @@
     renderMarketStrip(scanner, market, positions);
     renderLogs(logs);
     renderTrades(data.trades || []);
+    renderLessons({ lessons: data.lessons || [] });
   }
 
   function renderChart(history, seed) {
@@ -985,6 +1013,30 @@
         '<td>' + pnlHtml + '</td>' +
         '<td class="reason">' + esc(t.reason || "") + '</td>' +
       '</tr>';
+    }).join("");
+  }
+
+  function renderLessons(data) {
+    var box = $("lessonsBox");
+    if (!box) return;
+    var rows = (data && data.lessons) || [];
+    $("lessonCount").textContent = rows.length ? "최근 " + rows.length + "건" : "";
+    if (!rows.length) {
+      box.innerHTML = '<div class="empty">아직 매도 복기 기록이 없습니다.<br>첫 매도가 체결되면 여기에 교훈이 쌓입니다.</div>';
+      return;
+    }
+    box.innerHTML = rows.slice().reverse().map(function (l) {
+      var tag = l.exit_type === "손절" ? "tag-SELL" : "tag-BUY";
+      var pnlTxt = (l.pnl_pct != null) ? pct(l.pnl_pct, 1) : "";
+      return '<div class="dec">' +
+        '<div class="dec-tag ' + tag + '">' + esc(l.exit_type || "매도") + '</div>' +
+        '<div class="dec-main">' +
+          '<div class="dec-market">' + esc(l.symbol || "") +
+            ' <span class="muted small">' + esc(timeShort(l.timestamp)) + '</span>' +
+            '<span class="ratio">' + esc(pnlTxt) + '</span></div>' +
+          '<div class="dec-reason">' + esc(l.lesson || "") + '</div>' +
+        '</div>' +
+      '</div>';
     }).join("");
   }
 
